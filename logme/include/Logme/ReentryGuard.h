@@ -1,7 +1,5 @@
 #pragma once
 
-#include <vector>
-
 namespace Logme
 {
   class Channel;
@@ -10,26 +8,45 @@ namespace Logme
   {
     bool EnteredValue;
 
-  public:
-    explicit DisplayReentryGuard(const Channel *channel);
-    ~DisplayReentryGuard();
-
-    bool IsActive() const;
-
-  private:
     static constexpr int SMALL_CAPACITY = 8;
 
     struct State
     {
-      State();
-
       int Depth;
-      bool Overflow;
       const Channel* SmallStack[SMALL_CAPACITY];
-      std::vector<const Channel*> LargeStack;
     };
 
-    static State &GetState();
-    static void PromoteToOverflow(State &state);
+    static thread_local State Stack;
+    static bool EnterNested(const Channel* channel);
+    static void PopOverflow();
+
+  public:
+    explicit DisplayReentryGuard(const Channel* channel)
+    {
+      if (Stack.Depth == 0)
+      {
+        Stack.SmallStack[0] = channel;
+        Stack.Depth = 1;
+        EnteredValue = true;
+      }
+      else
+        EnteredValue = EnterNested(channel);
+    }
+
+    ~DisplayReentryGuard()
+    {
+      if (!EnteredValue)
+        return;
+
+      if (Stack.Depth > SMALL_CAPACITY)
+        PopOverflow();
+
+      --Stack.Depth;
+    }
+
+    bool IsActive() const
+    {
+      return EnteredValue;
+    }
   };
 }

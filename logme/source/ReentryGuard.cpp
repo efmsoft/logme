@@ -1,89 +1,48 @@
-#include "Logme/ReentryGuard.h"
+#include <Logme/ReentryGuard.h>
+
+#include <vector>
 
 using namespace Logme;
 
-DisplayReentryGuard::State::State()
-  : Depth(0)
-  , Overflow(false)
-  , SmallStack{}
+thread_local DisplayReentryGuard::State DisplayReentryGuard::Stack{};
+
+namespace
 {
+  // Only create a vector on threads that actually exceed the inline stack.
+  std::vector<const Channel*>& OverflowStack()
+  {
+    thread_local std::vector<const Channel*> overflow;
+    return overflow;
+  }
 }
 
-DisplayReentryGuard::DisplayReentryGuard(const Channel *channel)
-  : EnteredValue(false)
+bool DisplayReentryGuard::EnterNested(const Channel* channel)
 {
-  State &state = GetState();
-
-  if (!state.Overflow)
+  for (int i = 0; i < Stack.Depth && i < SMALL_CAPACITY; ++i)
   {
-    int depth = state.Depth;
-    if (depth > 0 && state.SmallStack[depth - 1] == channel)
-      return;
+    if (Stack.SmallStack[i] == channel)
+      return false;
+  }
 
-    for (int i = 0; i < depth; ++i)
+  if (Stack.Depth < SMALL_CAPACITY)
+    Stack.SmallStack[Stack.Depth] = channel;
+  else
+  {
+    auto& overflow = OverflowStack();
+    for (const Channel* active : overflow)
     {
-      if (state.SmallStack[i] == channel)
-        return;
+      if (active == channel)
+        return false;
     }
 
-    if (depth < SMALL_CAPACITY)
-    {
-      state.SmallStack[depth] = channel;
-      state.Depth = depth + 1;
-      EnteredValue = true;
-      return;
-    }
-
-    PromoteToOverflow(state);
+    overflow.push_back(channel);
   }
 
-  auto& stack = state.LargeStack;
-
-  for (const Channel *c : stack)
-  {
-    if (c == channel)
-      return;
-  }
-
-  stack.push_back(channel);
-  EnteredValue = true;
+  ++Stack.Depth;
+  return true;
 }
 
-DisplayReentryGuard::~DisplayReentryGuard()
+void DisplayReentryGuard::PopOverflow()
 {
-  if (!EnteredValue)
-    return;
-
-  State& state = GetState();
-  if (state.Overflow == false)
-  {
-    --state.Depth;
-    return;
-  }
-
-  state.LargeStack.pop_back();
-}
-
-bool DisplayReentryGuard::IsActive() const
-{
-  return EnteredValue;
-}
-
-DisplayReentryGuard::State& DisplayReentryGuard::GetState()
-{
-  thread_local State state;
-  return state;
-}
-
-void DisplayReentryGuard::PromoteToOverflow(State& state)
-{
-  state.Overflow = true;
-
-  auto &stack = state.LargeStack;
-  stack.reserve(SMALL_CAPACITY * 2);
-
-  for (int i = 0; i < state.Depth; ++i)
-  {
-    stack.push_back(state.SmallStack[i]);
-  }
+  OverflowStack().pop_back();
 }

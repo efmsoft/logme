@@ -55,7 +55,7 @@ namespace Logme
     SafeID ChannelID;
     OutputFlags Flags;
     std::atomic<Level> LevelFilter;
-    std::atomic<bool> Enabled;
+    bool Enabled;
     std::atomic<bool> Linked;
     std::atomic<size_t> BackendCount;
     std::atomic<bool> Active;
@@ -70,7 +70,7 @@ namespace Logme
     );
 
     BackendArray Backends;
-    std::atomic<uint64_t> AccessCount;
+    uint64_t AccessCount;
     std::atomic<uint64_t> LoggedBytes;
 
     IDPtr Link;
@@ -209,7 +209,7 @@ namespace Logme
     LOGMELNK std::string GetName();
 
     /// <summary>
-    /// Returns number of records passed to Display.
+    /// Returns the number of Display calls that have acquired the channel lock.
     /// </summary>
     /// <returns>Access counter value.</returns>
     LOGMELNK uint64_t GetAccessCount() const;

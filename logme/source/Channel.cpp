@@ -54,10 +54,9 @@ CS& Channel::GetDataLock()
 void Channel::UpdateActive()
 {
   bool linked = Linked.load(std::memory_order_relaxed);
-  bool enabled = Enabled.load(std::memory_order_relaxed);
   size_t backendCount = BackendCount.load(std::memory_order_relaxed);
 
-  Active.store(linked || (enabled && backendCount > 0), std::memory_order_relaxed);
+  Active.store(linked || (Enabled && backendCount > 0), std::memory_order_relaxed);
 }
 
 bool Channel::operator==(const char* name) const
@@ -137,11 +136,10 @@ void Channel::Display(Context& context)
   if (ShutdownCalled)
     return;
 
-  AccessCount.fetch_add(1, std::memory_order_relaxed);
-
   DataLock.lock();
+  ++AccessCount;
 
-  if (Enabled.load(std::memory_order_relaxed) == false)
+  if (Enabled == false)
   {
     DataLock.unlock();
     return;
@@ -382,13 +380,13 @@ void Channel::SetFilterLevel(Level level)
 
 void Channel::SetEnabled(bool enable)
 {
-  Enabled.store(enable, std::memory_order_relaxed);
+  Enabled = enable;
   UpdateActive();
 }
 
 bool Channel::GetEnabled() const
 {
-  return Enabled.load(std::memory_order_relaxed);
+  return Enabled;
 }
 
 bool Channel::GetActive() const
@@ -398,12 +396,15 @@ bool Channel::GetActive() const
 
 uint64_t Channel::GetAccessCount() const
 {
-  return AccessCount.load(std::memory_order_relaxed);
+  std::lock_guard guard(DataLock);
+  return AccessCount;
 }
 
 void Channel::AddLoggedBytes(uint64_t bytes)
 {
-  LoggedBytes.fetch_add(bytes, std::memory_order_relaxed);
+  // DataLock serializes normal writes. Concurrent linked writes may lose increments.
+  const auto previous = LoggedBytes.load(std::memory_order_relaxed);
+  LoggedBytes.store(previous + bytes, std::memory_order_relaxed);
 }
 
 uint64_t Channel::GetLoggedBytes() const

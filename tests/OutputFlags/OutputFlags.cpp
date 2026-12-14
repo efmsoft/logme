@@ -23,6 +23,21 @@ using namespace Logme;
 ID CHT{ "test_channel" };
 std::shared_ptr<TestBackend> Be;
 
+TEST(OutputFlags, DefaultValue)
+{
+  OutputFlags expected;
+  expected.Value = 0;
+  expected.Timestamp = TIME_FORMAT_LOCAL;
+  expected.Signature = true;
+  expected.Method = true;
+  expected.Eol = true;
+  expected.ErrorPrefix = true;
+  expected.Highlight = true;
+  expected.ThreadTransition = true;
+
+  EXPECT_EQ(OutputFlags().Value, expected.Value);
+}
+
 TEST(OutputFlags, Channel)
 {
   OutputFlags flags;

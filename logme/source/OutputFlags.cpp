@@ -87,7 +87,7 @@ void Logme::ResetOutputFieldNames()
   CurrentFieldNames.store(CreateDefaultFieldNames(), std::memory_order_release);
 }
 
-OutputFlags::OutputFlags()
+OutputFlags::OutputFlags(DefaultsTag)
   : Value(0)
 {
   Timestamp = true;
@@ -97,6 +97,17 @@ OutputFlags::OutputFlags()
   Highlight = true;
   Eol = true;
   ThreadTransition = true;
+}
+
+uint32_t OutputFlags::DefaultValue()
+{
+  static const OutputFlags defaults(DefaultsTag{});
+  return defaults.Value;
+}
+
+OutputFlags::OutputFlags()
+  : Value(DefaultValue())
+{
 }
 
 typedef std::function<std::string()> FormatFlagFunc;

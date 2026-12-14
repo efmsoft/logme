@@ -115,6 +115,11 @@ namespace Logme
     LOGMELNK std::string ConsoleType() const;
     /// <summary>Returns the readable name of the selected output format.</summary>
     LOGMELNK std::string FormatType() const;
+
+  private:
+    struct DefaultsTag {};
+    explicit OutputFlags(DefaultsTag);
+    static uint32_t DefaultValue();
 #endif
   };
 

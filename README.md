@@ -42,29 +42,31 @@ For the design background, see the logging articles at [tips.efmsoft.com](https:
 
 Performance is one of logme's main design goals, especially when logging is disabled, filtered out, or routed to asynchronous output. The separate [logbench](https://github.com/efmsoft/logbench) repository contains a reproducible benchmark suite and an article with charts and methodology.
 
-Recent throughput results for the `fmt-build` configuration with an integer payload are shown below. The benchmark measures completed cycles during the same run interval, so higher values are better.
+The table shows throughput on Windows (MSVC, Release x64, `fmt-build`) with an integer payload and direct console output. Each value is the median number of logging calls across three 10-second runs. The measurements exclude the 100 ms warmup and the final queue drain. Higher values are better.
 
 | Library | null | file | console | file+console |
 |---|---:|---:|---:|---:|
-| logme (fmt) | 551,473,152 | 13,931,520 | 33,792 | 33,792 |
-| logme (c) | 402,649,088 | 21,961,728 | 33,792 | 34,816 |
-| logme (cpp) | 334,684,160 | 1,848,320 | 31,744 | 31,744 |
-| spdlog (fmt) | 39,310,336 | 7,476,224 | 31,744 | 30,720 |
-| plog (cpp) | 3,149,824 | 275,456 | 25,600 | 26,624 |
-| plog (c) | 3,103,744 | 274,432 | 26,624 | 26,624 |
-| easylogging++ (cpp) | 1,803,264 | 125,952 | 31,744 | 22,528 |
-| boost.log (cpp) | 1,774,592 | 1,422,336 | 24,576 | 22,528 |
-| g3log (c) | 1,323,008 | 1,324,032 | 25,600 | 24,576 |
-| g3log (cpp) | 1,204,224 | 1,244,160 | 24,576 | 26,624 |
-| quill (fmt) | 45,056 | 45,056 | 17,408 | 18,432 |
+| logme (fmt) | 1,333,866,496 | 51,958,784 | 165,888 | 168,960 |
+| logme (cpp) | 1,177,847,808 | 13,733,888 | 176,128 | 161,792 |
+| logme (c) | 1,159,817,216 | 120,903,680 | 165,888 | 153,600 |
+| spdlog (fmt) | 184,524,800 | 41,118,720 | 171,008 | 173,056 |
+| quill (fmt) | 160,169,984 | 113,938,432 | 171,008 | 175,104 |
+| easylogging++ (cpp) | 11,438,080 | 919,552 | 178,176 | 87,040 |
+| plog (c) | 11,108,352 | 1,022,976 | 86,016 | 175,104 |
+| plog (cpp) | 10,880,000 | 986,112 | 149,504 | 164,864 |
+| boost.log (cpp) | 5,999,616 | 7,841,792 | 148,480 | 40,960 |
+| g3log (c) | 4,639,744 | 4,536,320 | 50,176 | 52,224 |
+| g3log (cpp) | 4,124,672 | 4,153,344 | 48,128 | 49,152 |
 
-These results show the strongest advantage in the hot paths where logging is disabled or routed to file output. In the null scenario, all logme frontends lead the table by a wide margin: the format API completes more than 551 million cycles, the C API more than 402 million cycles, and the C++ stream API more than 334 million cycles in the same interval. The nearest non-logme result in that scenario is spdlog at about 39 million cycles.
+With output disabled (`null`), logme took the top three spots. Its `fmt` frontend handled 1.33 billion calls per run, followed by C++ streams at 1.18 billion and C-style formatting at 1.16 billion. Next was spdlog at 184.5 million.
 
-For file output, logme also leads among the measured libraries: the C API completes about 21.9 million cycles and the format API about 13.9 million cycles, ahead of spdlog at about 7.5 million cycles. The C++ stream API is slower than the other logme frontends for file output, but still remains competitive with the next group of asynchronous and structured logging libraries.
+For `file`, logme (c) led with 120.9 million calls per run, 6.1% more than Quill at 113.9 million. In this scenario, logbench set logme's queue limit to 192 buffers.
 
-Console and file+console results are much closer because terminal output becomes the dominant bottleneck. In those scenarios, the benchmark mainly shows that logme stays in the leading group and does not add a large extra cost on top of the slow output device.
+We also ran logme (c) and Quill separately with `--cycles` set to their respective `file` counts. Both files contained every message exactly once and in order.
 
-The result is not based on a single trick. logme combines early filtering, call-site context caching, low-cost disabled paths, multiple formatting APIs, asynchronous file output, and runtime routing designed to avoid doing unnecessary work in hot paths.
+easylogging++ led `console` with 178,176 calls per run. Quill and plog (c) tied for first in `file+console` with 175,104 calls each.
+
+logme combines early filtering, call-site context caching, low-cost disabled paths, multiple formatting APIs, asynchronous file output, and runtime routing designed to avoid doing unnecessary work in hot paths.
 
 See the wiki pages [Performance](https://github.com/efmsoft/logme/wiki/Performance) and [Why logme is fast](https://github.com/efmsoft/logme/wiki/Why-logme-is-fast) for details.
 

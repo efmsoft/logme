@@ -13,15 +13,29 @@ endif()
 target_compile_definitions(logmed PRIVATE _LOGME_DLL_BUILD_)
 
 if (MSVC)
+  include("../cmake/MsvcInlining.cmake")
   target_compile_options(logmed PRIVATE
+    /GS-
+    $<$<CONFIG:Release>:/Zi>
+    $<$<CONFIG:Release>:/Zo>
     /wd4100  # unreferenced formal parameter
     /wd4101  # unreferenced local variable
   )
+  # Keep the Release linker optimizations when generating a full PDB.
+  set_property(TARGET logmed APPEND_STRING PROPERTY LINK_FLAGS_RELEASE " /DEBUG:FULL /OPT:REF /OPT:ICF")
 else()
   target_compile_options(logmed PRIVATE
     -Wno-unused-parameter
     -Wno-unused-variable
   )
+endif()
+
+if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+  # Visual Studio's IPO default uses /LTCG:incremental on Win32 and x64.
+  foreach(config RELEASE RELWITHDEBINFO MINSIZEREL)
+    string(APPEND CMAKE_CXX_FLAGS_${config} " /GL")
+    set_property(TARGET logmed APPEND_STRING PROPERTY LINK_FLAGS_${config} " /INCREMENTAL:NO /LTCG")
+  endforeach()
 endif()
 
 if(USE_JSONCPP)

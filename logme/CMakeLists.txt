@@ -5,7 +5,11 @@ add_library(logme STATIC ${SOURCES} ${HEADERS})
 target_compile_definitions(logme PUBLIC _LOGME_STATIC_BUILD_)
 
 if (MSVC)
+  include("../cmake/MsvcInlining.cmake")
   target_compile_options(logme PRIVATE
+    /GS-
+    $<$<CONFIG:Release>:/Zi>
+    $<$<CONFIG:Release>:/Zo>
     /wd4100  # unreferenced formal parameter
     /wd4101  # unreferenced local variable
   )

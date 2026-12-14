@@ -595,11 +595,8 @@ TEST(FileManagerCounters, DataBufferCacheRetainsOverLimitAndReusesBurst)
   DataBufferCacheRetainGuard retainOverLimit(RETAIN_OVER_LIMIT_MS);
 
   FileFixture manager("data-buffer-cache-retain-manager");
-  LogmeI(
-    manager.ChannelId
-    , "data-buffer-cache-retain-manager-message"
-  );
-  ASSERT_TRUE(WaitForManagerIdle(std::chrono::milliseconds(1000)));
+  // Initialize the manager without scheduling a write that could take a cached buffer.
+  manager.Backend->RegisterAsync();
   Logme::FileBackend::ClearDataBufferCache();
 
   constexpr int BUFFERS = 24;

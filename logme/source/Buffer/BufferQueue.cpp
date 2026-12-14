@@ -296,10 +296,10 @@ bool BufferQueue::PublishCurrent(bool& needSignal)
     Current = std::move(replacement);
     CurrentFirstWriteTime.store(0, std::memory_order_relaxed);
     HasCurrentDataFlag.store(false, std::memory_order_relaxed);
+    EnqueueReady(std::move(readyBuffer), needSignal);
   }
 
   MaybeGrowAdaptive(allocatedBecauseNoFree);
-  EnqueueReady(std::move(readyBuffer), needSignal);
   return true;
 }
 
@@ -341,10 +341,10 @@ bool BufferQueue::PublishCurrentIfMatches(DataBuffer* expected, bool& needSignal
     Current = std::move(replacement);
     CurrentFirstWriteTime.store(0, std::memory_order_relaxed);
     HasCurrentDataFlag.store(false, std::memory_order_relaxed);
+    EnqueueReady(std::move(readyBuffer), needSignal);
   }
 
   MaybeGrowAdaptive(allocatedBecauseNoFree);
-  EnqueueReady(std::move(readyBuffer), needSignal);
   return true;
 }
 

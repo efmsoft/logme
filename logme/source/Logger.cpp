@@ -1514,7 +1514,8 @@ void Logger::Log(const Context& context, const char* format, ...)
 
 void Logger::DoLog(Context& context, const char* format, va_list args)
 {
-  DoAutodelete(false);
+  if (NumDeleting)
+    DoAutodelete(false);
 
   if (ShutdownCalled)
     return;
@@ -1565,114 +1566,157 @@ void Logger::DoLog(Context& context, const char* format, va_list args)
       return;
   }
 
-  if (format)
+  if (format == nullptr)
+    return;
+
+  if (format[0] == '%' && format[1] == 's' && format[2] == '\0')
+    return DoLogWithBuffer(context, ch, format, args, nullptr, 0);
+
+  alignas(64) static char buffer[16384];
+  static std::atomic_flag busy = ATOMIC_FLAG_INIT;
+
+  size_t size = sizeof(buffer);
+  if (
+       context.Cache.State.load(std::memory_order_acquire) == ContextCacheState::READY
+    && context.Cache.Ffe.Format == format
+    && context.Cache.Ffe.BufferSizeHint
+  )
   {
-    char* buffer = nullptr;
-    if (format[0] == '%' && format[1] == 's' && format[2] == '\0')
-    { 
-      buffer = va_arg(args, char*);
-      context.SetText(buffer);
-    }
-    else
-    {
-      size_t size = 16384U;
-      size_t bufferLen = 0;
-      if (
-           context.Cache.State.load(std::memory_order_acquire) == ContextCacheState::READY
-        && context.Cache.Ffe.Format == format
-        && context.Cache.Ffe.BufferSizeHint
-      )
-      {
-        size = context.Cache.Ffe.BufferSizeHint;
-      }
-
-      buffer = (char*)alloca(size);
-
-      buffer[0] = '\0';
-      buffer[size - 1] = '\0';
-
-      if (TryFastFormat(context, buffer, size - 1, format, args, &bufferLen) == false)
-      {
-        int rc = vsnprintf(buffer, size - 1, format, args);
-        if (rc == -1)
-        {
-          strcpy_s(buffer, size - 1, "[format error]");
-          bufferLen = strlen(buffer);
-        }
-        else
-        {
-          bufferLen = (size_t)rc;
-          if (bufferLen > size - 1)
-            bufferLen = size - 1;
-        }
-      }
-
-      context.SetBuffer(buffer, bufferLen, size);
-    }
-
-    if (context.CollapseCache)
-    {
-      if (context.ApplyCollapse() == false)
-        return;
-    }
-
-    LogStatisticsCollector* statistics = ActiveLogStatistics.load(
-      std::memory_order_relaxed
-    );
-
-    if (statistics != nullptr)
-    {
-      std::atomic_thread_fence(std::memory_order_acquire);
-      statistics->Enter();
-
-      if (ActiveLogStatistics.load(std::memory_order_acquire) == statistics)
-      {
-        statistics->Record(
-          context
-          , ch
-          , format
-          , context.TempBufferSize
-        );
-      }
-
-      statistics->Leave();
-    }
-
-    ch->Display(context);
-
-    if (context.ErrorLevel >= Level::LEVEL_ERROR)
-    {
-      StringPtr errorChannel = GetErrorChannel();
-      if (errorChannel != nullptr)
-      {
-        if (ch->GetName() != *errorChannel)
-        {
-          ID id{ errorChannel->c_str() };
-          ChannelPtr chError = GetExistingChannel(id);
-
-          if (chError != nullptr)
-          {
-            Override ovr;
-            if (context.Ovr)
-              ovr = *context.Ovr;
-
-            ovr.Add.DisableLink = true;
-
-            Override* ovrbk = context.Ovr;
-            context.Ovr = &ovr;
-
-            chError->Display(context);
-            
-            context.Ovr = ovrbk;
-          }
-        }
-      }
-    }
-
-    if (context.Output)
-      *context.Output = buffer;
-
-    if (context.ErrorLevel >= Level::LEVEL_CRITICAL)
-      HandleFatal();
+    size = context.Cache.Ffe.BufferSizeHint;
   }
+
+  char small[96];
+  if (size <= sizeof(small))
+    return DoLogWithBuffer(context, ch, format, args, small, size);
+  if (size > sizeof(buffer) || busy.test_and_set(std::memory_order_acquire))
+    return DoLogWithStackBuffer(context, ch, format, args, size);
+
+  struct ReleaseBuffer
+  {
+    ~ReleaseBuffer() { busy.clear(std::memory_order_release); }
+  } releaseBuffer;
+
+  DoLogWithBuffer(context, ch, format, args, buffer, size);
+}
+
+#if defined(_MSC_VER)
+__declspec(noinline)
+#elif defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+void Logger::DoLogWithStackBuffer(
+  Context& context
+  , Channel* ch
+  , const char* format
+  , va_list args
+  , size_t size
+)
+{
+  char* buffer = (char*)alloca(size);
+  DoLogWithBuffer(context, ch, format, args, buffer, size);
+}
+
+void Logger::DoLogWithBuffer(
+  Context& context
+  , Channel* ch
+  , const char* format
+  , va_list args
+  , char* buffer
+  , size_t size
+)
+{
+  if (buffer == nullptr)
+  {
+    buffer = va_arg(args, char*);
+    context.SetText(buffer);
+  }
+  else
+  {
+    size_t bufferLen = 0;
+    buffer[0] = '\0';
+    buffer[size - 1] = '\0';
+
+    if (TryFastFormat(context, buffer, size - 1, format, args, &bufferLen) == false)
+    {
+      int rc = vsnprintf(buffer, size - 1, format, args);
+      if (rc == -1)
+      {
+        strcpy_s(buffer, size - 1, "[format error]");
+        bufferLen = strlen(buffer);
+      }
+      else
+      {
+        bufferLen = (size_t)rc;
+        if (bufferLen > size - 1)
+          bufferLen = size - 1;
+      }
+    }
+
+    context.SetBuffer(buffer, bufferLen, size);
+  }
+
+  if (context.CollapseCache)
+  {
+    if (context.ApplyCollapse() == false)
+      return;
+  }
+
+  LogStatisticsCollector* statistics = ActiveLogStatistics.load(
+    std::memory_order_relaxed
+  );
+
+  if (statistics != nullptr)
+  {
+    std::atomic_thread_fence(std::memory_order_acquire);
+    statistics->Enter();
+
+    if (ActiveLogStatistics.load(std::memory_order_acquire) == statistics)
+    {
+      statistics->Record(
+        context
+        , ch
+        , format
+        , context.TempBufferSize
+      );
+    }
+
+    statistics->Leave();
+  }
+
+  ch->Display(context);
+
+  if (context.ErrorLevel >= Level::LEVEL_ERROR)
+  {
+    StringPtr errorChannel = GetErrorChannel();
+    if (errorChannel != nullptr)
+    {
+      if (ch->GetName() != *errorChannel)
+      {
+        ID id{ errorChannel->c_str() };
+        ChannelPtr chError = GetExistingChannel(id);
+
+        if (chError != nullptr)
+        {
+          Override ovr;
+          if (context.Ovr)
+            ovr = *context.Ovr;
+
+          ovr.Add.DisableLink = true;
+
+          Override* ovrbk = context.Ovr;
+          context.Ovr = &ovr;
+
+          chError->Display(context);
+
+          context.Ovr = ovrbk;
+        }
+      }
+    }
+  }
+
+  if (context.Output)
+    *context.Output = buffer;
+
+  if (context.ErrorLevel >= Level::LEVEL_CRITICAL)
+    HandleFatal();
 }

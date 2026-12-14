@@ -189,6 +189,9 @@ namespace Logme
     std::unique_ptr<LogStatisticsCollector> LogStatistics;
     std::atomic<LogStatisticsCollector*> ActiveLogStatistics;
 
+    void DoLogWithStackBuffer(Context& context, Channel* ch, const char* format, va_list args, size_t size);
+    void DoLogWithBuffer(Context& context, Channel* ch, const char* format, va_list args, char* buffer, size_t size);
+
   public:
     TCondition Condition;
 

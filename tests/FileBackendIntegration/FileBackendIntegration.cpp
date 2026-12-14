@@ -313,6 +313,49 @@ TEST_F(FileBackendIntegrationTest, EmptyFlushDoesNotSuppressFirstWrite)
   EXPECT_EQ(ReadFile(Active), "first");
 }
 
+TEST_F(FileBackendIntegrationTest, SwitchingOpenAsyncLogToSyncDropsRecordsUntilReopen)
+{
+  ASSERT_TRUE(Backend->GetAsync());
+  ASSERT_TRUE(Backend->CreateLog(Active.string().c_str()));
+  Channel->AddBackend(Backend);
+
+  LogmeI(Channel, "async;");
+  Channel->Flush();
+
+  // The file is still open for asynchronous output only. Synchronous
+  // records must be dropped instead of being written through a closed file.
+  Backend->SetAsync(false);
+  LogmeI(Channel, "dropped;");
+  EXPECT_TRUE(Backend->TestFileInUse(Active.string()));
+
+  ASSERT_TRUE(Backend->CreateLog(Active.string().c_str()));
+  LogmeI(Channel, "sync;");
+  Channel->Flush();
+
+  EXPECT_EQ(ReadFile(Active), "async;sync;");
+}
+
+TEST_F(FileBackendIntegrationTest, SwitchingOpenSyncLogToAsyncKeepsFileInUse)
+{
+  Backend->SetAsync(false);
+  ASSERT_TRUE(Backend->CreateLog(Active.string().c_str()));
+  Channel->AddBackend(Backend);
+
+  LogmeI(Channel, "sync;");
+  Channel->Flush();
+
+  Backend->SetAsync(true);
+  LogmeI(Channel, "dropped;");
+  Channel->Flush();
+  EXPECT_TRUE(Backend->TestFileInUse(Active.string()));
+
+  ASSERT_TRUE(Backend->CreateLog(Active.string().c_str()));
+  LogmeI(Channel, "async;");
+  Channel->Flush();
+
+  EXPECT_EQ(ReadFile(Active), "sync;async;");
+}
+
 TEST_F(FileBackendIntegrationTest, CreateLogCreatesMissingDirectoryAfterOpenFailure)
 {
   fs::path file = Dir / "missing" / "nested" / "active.log";

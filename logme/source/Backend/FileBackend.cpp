@@ -737,7 +737,9 @@ void FileBackend::CloseLog()
 
 bool FileBackend::TestFileInUse(const std::string& file) const
 {
-  if (!IsLogOpen(GetAsync()))
+  // The file stays open in the IO that opened it even after SetAsync()
+  // changes the mode, so check both.
+  if (!IsLogOpen(true) && !IsLogOpen(false))
     return false;
 
   return Name == file;
@@ -1141,10 +1143,12 @@ FileIo& FileBackend::GetActiveIo(bool async)
 
 bool FileBackend::IsLogOpen(bool async) const
 {
-  if (!async && BufferedIo)
-    return BufferedIo->IsOpen();
+  if (async)
+    return FileIo::IsOpen();
 
-  return FileIo::IsOpen();
+  // Synchronous output goes only through BufferedIo. A file opened while the
+  // backend was asynchronous stays in FileIo and is not the synchronous log.
+  return BufferedIo && BufferedIo->IsOpen();
 }
 
 FileManagerFactory& FileBackend::GetFactory() const

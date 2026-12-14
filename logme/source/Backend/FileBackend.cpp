@@ -170,6 +170,7 @@ FileBackend::FileBackend(ChannelPtr owner)
   , ShutdownFlag(false)
   , ShutdownCalled(owner == nullptr)
   , FlushTime(0)
+  , FastDisplay(false)
   , ActiveNext(nullptr)
   , ActivePrev(nullptr)
   , ActiveLinked(false)
@@ -511,6 +512,20 @@ bool FileBackend::IsAsyncSupported() const
   return true;
 }
 
+void FileBackend::SetAsync(bool async)
+{
+  Backend::SetAsync(async);
+  UpdateFastDisplay();
+}
+
+void FileBackend::UpdateFastDisplay()
+{
+  FastDisplay.store(
+    GetAsync() && !TimeRotationPolicy->IsEnabled()
+    , std::memory_order_relaxed
+  );
+}
+
 std::uint64_t FileBackend::GetPendingBytes() const
 {
   for (;;)
@@ -590,6 +605,7 @@ bool FileBackend::ApplyConfig(BackendConfigPtr c)
     , p->GzipCompression
   );
   TimeRotationPolicy->Configure(rotation);
+  UpdateFastDisplay();
   MaxParts = p->MaxParts;
   RetentionMaxAge = p->RetentionMaxAge;
   RetentionMaxTotalSize = p->RetentionMaxTotalSize;
@@ -758,12 +774,23 @@ void FileBackend::RegisterAsync()
   }
 }
 
-void FileBackend::Display(Context& context)
+bool FileBackend::PrepareDisplay(bool& async)
 {
-  FILE_CNT(GlobalDisplayCalls.fetch_add(1, std::memory_order_relaxed));
-  const bool async = GetAsync();
+  if (FastDisplay.load(std::memory_order_relaxed))
+  {
+    // Asynchronous without time rotation: the active file is this FileIo
+    // and there is nothing to rotate.
+    async = true;
+    if (File == -1 || ShutdownFlag.load(std::memory_order_relaxed))
+      return false;
+
+    RegisterAsync();
+    return true;
+  }
+
+  async = GetAsync();
   if (!IsLogOpen(async) || ShutdownFlag.load(std::memory_order_relaxed))
-    return;
+    return false;
 
   if (async)
     RegisterAsync();
@@ -777,15 +804,27 @@ void FileBackend::Display(Context& context)
       , completedArchiveTime
     ))
     {
-      return;
+      return false;
     }
   }
 
+  return true;
+}
+
+void FileBackend::Display(Context& context)
+{
+  FILE_CNT(GlobalDisplayCalls.fetch_add(1, std::memory_order_relaxed));
+
+  bool async;
+  if (!PrepareDisplay(async))
+    return;
+
   int nc;
   const char* buffer = context.Apply(Owner, Owner->GetFlags(), nc);
-  size_t outputBytes = AppendStringWithMode(buffer, nc, async);
 
   Logger* logger = Owner->GetOwner();
+  size_t outputBytes = AppendStringWithMode(buffer, nc, async, logger);
+
   if (outputBytes != 0 && logger->GetActiveLogStatisticsFast() != nullptr)
     logger->RecordLogBackendOutput(context, Owner.get(), this, outputBytes);
 }
@@ -844,15 +883,20 @@ void FileBackend::AppendString(const char* text, size_t len)
 
   if (async)
     RegisterAsync();
-  (void)AppendStringWithMode(text, len, async);
+  (void)AppendStringWithMode(text, len, async, Owner->GetOwner());
 }
 
 size_t FileBackend::AppendStringInternal(const char* text, size_t len)
 {
-  return AppendStringWithMode(text, len, GetAsync());
+  return AppendStringWithMode(text, len, GetAsync(), Owner->GetOwner());
 }
 
-size_t FileBackend::AppendStringWithMode(const char* text, size_t len, bool async)
+size_t FileBackend::AppendStringWithMode(
+  const char* text
+  , size_t len
+  , bool async
+  , Logger* logger
+)
 {
   if (text == nullptr)
     return 0;
@@ -860,7 +904,7 @@ size_t FileBackend::AppendStringWithMode(const char* text, size_t len, bool asyn
   if (len == (size_t)-1)
     len = strlen(text);
 
-  const auto* key = Owner->GetOwner()->GetObfuscationKey();
+  const auto* key = logger->GetObfuscationKey();
   if (key == nullptr)
     return AppendOutputData(text, len, async);
 

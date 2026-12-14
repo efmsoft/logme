@@ -147,6 +147,10 @@ namespace Logme
     int LastLen;
     bool LoggedBytesCounted;
 
+    // Set by Logger::Log() when it has already found the channel output
+    // active, so that Logger::DoLog() does not check it again.
+    bool OutputActiveChecked;
+
     char Buffer[OUTPUT_BUFFER_SIZE];
     std::unique_ptr<char[]> ExtBuffer;
     size_t ExtBufferSize;

@@ -176,6 +176,11 @@ namespace Logme
     std::atomic<bool> ShutdownCalled;
     std::atomic<uint64_t> FlushTime;
 
+    // True while the backend is asynchronous and time rotation is off.
+    // Display() then skips the mode and rotation checks. Recomputed by
+    // SetAsync() and ApplyConfig(), the only places that change them.
+    std::atomic<bool> FastDisplay;
+
     FileBackend* ActiveNext;
     FileBackend* ActivePrev;
     bool ActiveLinked;
@@ -251,6 +256,7 @@ namespace Logme
     LOGMELNK void Flush() override;
     LOGMELNK std::string FormatDetails() override;
     LOGMELNK bool IsAsyncSupported() const override;
+    LOGMELNK void SetAsync(bool async) override;
 
     LOGMELNK static size_t GetMaxSizeDefault();
     LOGMELNK static void SetMaxSizeDefault(size_t size);
@@ -321,7 +327,14 @@ namespace Logme
     );
     bool ApplySizeLimit(size_t add);
     void Truncate();
-    size_t AppendStringWithMode(const char* text, size_t len, bool async);
+    void UpdateFastDisplay();
+    bool PrepareDisplay(bool& async);
+    size_t AppendStringWithMode(
+      const char* text
+      , size_t len
+      , bool async
+      , Logger* logger
+    );
     size_t AppendObfuscated(const char* text, size_t add, const ObfKey* key, bool async);
     size_t AppendOutputData(const char* text, size_t add, bool async);
     enum class FlushRequestSource

@@ -1,9 +1,11 @@
 #include <algorithm>
+#include <atomic>
 #include <cassert>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <functional>
+#include <optional>
 #include <stdarg.h>
 #include <utility>
 
@@ -27,11 +29,28 @@
 
 using namespace Logme;
 
+namespace
+{
+  // Override of a record when its thread has none. Every field is neutral,
+  // and the logging path only reads it. Defined before Instance so that it
+  // is constructed first.
+  Override DefaultOverride;
+}
+
 LoggerPtr Logme::Instance = std::make_shared<Logger>();
 bool Logme::ShutdownCalled = false;
 
 namespace
 {
+  // Set when a thread first defines the matching thread-local value, and
+  // never cleared. While a flag is false no thread has such a value, so the
+  // logging path skips the thread-local lookup. A thread that set a value
+  // always sees its own store to the flag.
+  std::atomic<bool> ThreadChannelUsed(false);
+  std::atomic<bool> ThreadOverrideUsed(false);
+  std::atomic<bool> ThreadSubsystemUsed(false);
+  std::atomic<bool> ThreadLogConditionUsed(false);
+
   thread_local bool HasThreadChannel = false;
   thread_local SafeID CurrentThreadChannel;
 
@@ -43,6 +62,37 @@ namespace
 
   thread_local bool HasThreadLogCondition = false;
   thread_local bool CurrentThreadLogCondition = true;
+
+  bool HasThreadChannelValue()
+  {
+    return ThreadChannelUsed.load(std::memory_order_relaxed) && HasThreadChannel;
+  }
+
+  bool HasThreadOverrideValue()
+  {
+    return ThreadOverrideUsed.load(std::memory_order_relaxed) && HasThreadOverride;
+  }
+
+  bool HasThreadSubsystemValue()
+  {
+    return ThreadSubsystemUsed.load(std::memory_order_relaxed) && HasThreadSubsystem;
+  }
+
+  bool HasThreadLogConditionValue()
+  {
+    return ThreadLogConditionUsed.load(std::memory_order_relaxed) && HasThreadLogCondition;
+  }
+
+  // Override for a record of the current thread: a copy of the thread
+  // override, placed in storage, or the shared default when there is none.
+  Override* SelectThreadOverride(std::optional<Override>& storage)
+  {
+    if (!HasThreadOverrideValue())
+      return &DefaultOverride;
+
+    storage.emplace(CurrentThreadOverride);
+    return &*storage;
+  }
 }
 
 Logger::Logger()
@@ -272,6 +322,7 @@ void Logger::SetThreadOverride(const Override* ovr)
   }
   else
   {
+    ThreadOverrideUsed.store(true, std::memory_order_relaxed);
     CurrentThreadOverride = *ovr;
     HasThreadOverride = true;
   }
@@ -279,7 +330,7 @@ void Logger::SetThreadOverride(const Override* ovr)
 
 Override Logger::GetThreadOverride()
 {
-  if (HasThreadOverride)
+  if (HasThreadOverrideValue())
     return CurrentThreadOverride;
 
   return Override();
@@ -372,6 +423,7 @@ void Logger::SetThreadSubsystem(const SID* sid)
   }
   else
   {
+    ThreadSubsystemUsed.store(true, std::memory_order_relaxed);
     CurrentThreadSubsystem = *sid;
     HasThreadSubsystem = true;
   }
@@ -379,12 +431,12 @@ void Logger::SetThreadSubsystem(const SID* sid)
 
 bool Logger::IsSubsystemDefinedForCurrentThread()
 {
-  return HasThreadSubsystem;
+  return HasThreadSubsystemValue();
 }
 
 SID Logger::GetDefaultSubsystem()
 {
-  if (HasThreadSubsystem)
+  if (HasThreadSubsystemValue())
     return CurrentThreadSubsystem;
 
   return SID{};
@@ -392,7 +444,7 @@ SID Logger::GetDefaultSubsystem()
 
 void Logger::ApplyThreadSubsystem(Context& context)
 {
-  if (HasThreadSubsystem)
+  if (HasThreadSubsystemValue())
     context.Subsystem = CurrentThreadSubsystem;
 }
 
@@ -405,6 +457,7 @@ void Logger::SetThreadLogCondition(const bool* condition)
   }
   else
   {
+    ThreadLogConditionUsed.store(true, std::memory_order_relaxed);
     CurrentThreadLogCondition = *condition;
     HasThreadLogCondition = true;
   }
@@ -412,12 +465,12 @@ void Logger::SetThreadLogCondition(const bool* condition)
 
 bool Logger::IsLogConditionDefinedForCurrentThread()
 {
-  return HasThreadLogCondition;
+  return HasThreadLogConditionValue();
 }
 
 bool Logger::GetThreadLogCondition()
 {
-  return !HasThreadLogCondition || CurrentThreadLogCondition;
+  return !HasThreadLogConditionValue() || CurrentThreadLogCondition;
 }
 
 void Logger::SetThreadChannel(const ID* id)
@@ -429,6 +482,7 @@ void Logger::SetThreadChannel(const ID* id)
   }
   else
   {
+    ThreadChannelUsed.store(true, std::memory_order_relaxed);
     CurrentThreadChannel = *id;
     HasThreadChannel = true;
   }
@@ -436,12 +490,12 @@ void Logger::SetThreadChannel(const ID* id)
 
 bool Logger::IsChannelDefinedForCurrentThread()
 {
-  return HasThreadChannel;
+  return HasThreadChannelValue();
 }
 
 void Logger::ApplyThreadChannel(Context& context)
 {
-  if (HasThreadChannel)
+  if (HasThreadChannelValue())
   {
     const ID* id = &CurrentThreadChannel;
     context.ChannelStg = *(const ID*)id;
@@ -451,7 +505,7 @@ void Logger::ApplyThreadChannel(Context& context)
 
 SafeID Logger::GetDefaultChannel()
 {
-  if (HasThreadChannel)
+  if (HasThreadChannelValue())
     return CurrentThreadChannel;
 
   return ::CH;
@@ -1165,6 +1219,7 @@ void Logger::Log(
   if (ShutdownCalled)
     return;
 
+  bool outputActive = false;
   if (
        ch
     && context.ErrorLevel < Level::LEVEL_ERROR
@@ -1172,12 +1227,17 @@ void Logger::Log(
          HasSubsystemLevelOverrides()
       && (context.Subsystem.Name != 0 || IsSubsystemDefinedForCurrentThread())
     )
-    && ch->IsOutputActive(context) == false
   )
-    return;
+  {
+    if (ch->IsOutputActive(context) == false)
+      return;
+
+    outputActive = true;
+  }
 
   Context& context2 = *(Context*)&context;
   context2.Ch = ch.get();
+  context2.OutputActiveChecked = outputActive;
   context2.Ovr = &ovr;
   ApplyThreadSubsystem(context2);
 
@@ -1277,8 +1337,8 @@ void Logger::Log(
   Context& context2 = *(Context*)&context;
   context2.Channel = &id;
 
-  auto ovr = GetThreadOverride();
-  context2.Ovr = &ovr;
+  std::optional<Override> ovr;
+  context2.Ovr = SelectThreadOverride(ovr);
   ApplyThreadSubsystem(context2);
 
   va_list args;
@@ -1299,6 +1359,7 @@ void Logger::Log(
   if (ShutdownCalled)
     return;
 
+  bool outputActive = false;
   if (
        ch
     && context.ErrorLevel < Level::LEVEL_ERROR
@@ -1306,15 +1367,20 @@ void Logger::Log(
          HasSubsystemLevelOverrides()
       && (context.Subsystem.Name != 0 || IsSubsystemDefinedForCurrentThread())
     )
-    && ch->IsOutputActive(context) == false
   )
-    return;
+  {
+    if (ch->IsOutputActive(context) == false)
+      return;
+
+    outputActive = true;
+  }
 
   Context& context2 = *(Context*)&context;
   context2.Ch = ch.get();
+  context2.OutputActiveChecked = outputActive;
 
-  auto ovr = GetThreadOverride();
-  context2.Ovr = &ovr;
+  std::optional<Override> ovr;
+  context2.Ovr = SelectThreadOverride(ovr);
   ApplyThreadSubsystem(context2);
 
   va_list args;
@@ -1334,8 +1400,8 @@ void Logger::Log(const Context& context, const ID& id, const SID& sid, const cha
   context2.Channel = &id;
   context2.Subsystem = sid;
 
-  auto ovr = GetThreadOverride();
-  context2.Ovr = &ovr;
+  std::optional<Override> ovr;
+  context2.Ovr = SelectThreadOverride(ovr);
 
   va_list args;
   va_start(args, format);
@@ -1354,8 +1420,8 @@ void Logger::Log(const Context& context, const ChannelPtr& ch, const SID& sid, c
   context2.Ch = ch.get();
   context2.Subsystem = sid;
 
-  auto ovr = GetThreadOverride();
-  context2.Ovr = &ovr;
+  std::optional<Override> ovr;
+  context2.Ovr = SelectThreadOverride(ovr);
 
   va_list args;
   va_start(args, format);
@@ -1373,8 +1439,8 @@ void Logger::Log(const Context& context, const SID& sid, const char* format, ...
   Context& context2 = *(Context*)&context;
   context2.Subsystem = sid;
 
-  auto ovr = GetThreadOverride();
-  context2.Ovr = &ovr;
+  std::optional<Override> ovr;
+  context2.Ovr = SelectThreadOverride(ovr);
   ApplyThreadChannel(context2);
 
   va_list args;
@@ -1420,6 +1486,7 @@ void Logger::Log(
   if (ShutdownCalled)
     return;
 
+  bool outputActive = false;
   if (
        ch
     && context.ErrorLevel < Level::LEVEL_ERROR
@@ -1427,12 +1494,17 @@ void Logger::Log(
          HasSubsystemLevelOverrides()
       && (context.Subsystem.Name != 0 || IsSubsystemDefinedForCurrentThread())
     )
-    && ch->IsOutputActive(context) == false
   )
-    return;
+  {
+    if (ch->IsOutputActive(context) == false)
+      return;
+
+    outputActive = true;
+  }
 
   Context& context2 = *(Context*)&context;
   context2.Ch = ch.get();
+  context2.OutputActiveChecked = outputActive;
   context2.Ovr = &ovr;
   ApplyThreadSubsystem(context2);
 
@@ -1498,8 +1570,8 @@ void Logger::Log(const Context& context, const char* format, ...)
 
   Context& context2 = *(Context*)&context;
 
-  auto ovr = GetThreadOverride();
-  context2.Ovr = &ovr;
+  std::optional<Override> ovr;
+  context2.Ovr = SelectThreadOverride(ovr);
 
   ApplyThreadChannel(context2);
   ApplyThreadSubsystem(context2);
@@ -1514,6 +1586,10 @@ void Logger::Log(const Context& context, const char* format, ...)
 
 void Logger::DoLog(Context& context, const char* format, va_list args)
 {
+  // Set by Log() when it has already found the channel output active.
+  const bool outputActiveChecked = context.OutputActiveChecked;
+  context.OutputActiveChecked = false;
+
   if (NumDeleting)
     DoAutodelete(false);
 
@@ -1556,7 +1632,7 @@ void Logger::DoLog(Context& context, const char* format, va_list args)
   if (ch == nullptr)
     return;
 
-  if (ch->IsOutputActive(context) == false)
+  if (!outputActiveChecked && ch->IsOutputActive(context) == false)
   {
     if (context.ErrorLevel < Level::LEVEL_ERROR)
       return;

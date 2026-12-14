@@ -365,6 +365,7 @@ void Context::InitContext()
   TempBufferSize = 0;
   TempBufferCapacity = 0;
   LoggedBytesCounted = false;
+  OutputActiveChecked = false;
   CollapseRepeatCount = 0;
   Applied.None = true;
 }
@@ -1033,7 +1034,8 @@ const char* Context::Apply(const ChannelPtr& ch, OutputFlags flags, int& nc)
   }
   
   int nSubsystem = 0;
-  char subsystem[128]{};
+  char subsystem[128];
+  subsystem[0] = '\0';
   if (flags.Subsystem && Subsystem.Name)
   {
     sprintf(subsystem, "#%.8s ", (const char*)&Subsystem.Name);
@@ -1041,7 +1043,8 @@ const char* Context::Apply(const ChannelPtr& ch, OutputFlags flags, int& nc)
   }
 
   int nFile = 0;
-  char line[32] = {0};
+  char line[32];
+  line[0] = '\0';
   if (flags.Location)
   {
     sprintf_s(line, sizeof(line), "(%i): ", Line);
@@ -1076,7 +1079,8 @@ const char* Context::Apply(const ChannelPtr& ch, OutputFlags flags, int& nc)
   }
 
   int nRepeatPrefix = 0;
-  char repeatPrefix[64] = {0};
+  char repeatPrefix[64];
+  repeatPrefix[0] = '\0';
   uint64_t repeatCount = GetRepeatCount(*this);
   if (repeatCount)
   {

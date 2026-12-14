@@ -390,6 +390,7 @@
     <ClInclude Include="..\logme\source\Control\Json.h">
       <Filter>Control</Filter>
     </ClInclude>
+    <ClInclude Include="..\logme\source\IntJeaiii.h" />
     <ClInclude Include="..\logme\source\LogStatisticsInternal.h" />
     <ClInclude Include="..\logme\source\StringHelpers.h" />
       <ClInclude Include="..\logme\include\Logme\AllStatI.h">

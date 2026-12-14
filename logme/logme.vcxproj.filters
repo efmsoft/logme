@@ -197,6 +197,9 @@
     <ClInclude Include="source\Control\CommandRegistrar.h">
       <Filter>source\Control</Filter>
     </ClInclude>
+    <ClInclude Include="source\IntJeaiii.h">
+      <Filter>source</Filter>
+    </ClInclude>
     <ClInclude Include="source\LogStatisticsInternal.h">
       <Filter>source</Filter>
     </ClInclude>

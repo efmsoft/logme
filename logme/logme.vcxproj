@@ -209,6 +209,7 @@
     <ClInclude Include="source\Control\CommandDescriptor.h" />
     <ClInclude Include="source\Control\CommandRegistrar.h" />
     <ClInclude Include="source\Control\Json.h" />
+    <ClInclude Include="source\IntJeaiii.h" />
     <ClInclude Include="source\LogStatisticsInternal.h" />
     <ClInclude Include="source\StringHelpers.h" />
     <ClInclude Include="source\Time\utils.h" />

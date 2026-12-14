@@ -2,6 +2,8 @@
 #include <Logme/FastFormat.h>
 #include <Logme/Utils.h>
 
+#include "IntJeaiii.h"
+
 #include <charconv>
 #include <cstdint>
 #include <cstring>
@@ -25,6 +27,7 @@ using namespace Logme;
 namespace
 {
   constexpr size_t MAX_SIGNED_DECIMAL_LENGTH = std::numeric_limits<int>::digits10 + 2;
+  constexpr size_t MAX_UNSIGNED_DECIMAL_LENGTH = std::numeric_limits<unsigned int>::digits10 + 1;
   constexpr int FAST_FORMAT_CACHE_SIZE = 2;
   constexpr int FAST_FORMAT_SCAN_LIMIT = 48;
 
@@ -219,8 +222,10 @@ namespace
   inline size_t WriteInt(char* dst, int value)
   {
 #if LOGME_INT2STR_JEAIII
-    const int len = Logme::PrintIntJeaiii(dst, MAX_SIGNED_DECIMAL_LENGTH + 1, value);
-    return len < 0 ? 0 : static_cast<size_t>(len);
+    static_assert(MAX_SIGNED_DECIMAL_LENGTH >= Jeaiii::MAX_INT_LENGTH);
+    char* end = Jeaiii::FormatInt32(dst, value);
+    *end = '\0';
+    return static_cast<size_t>(end - dst);
 #else
     const auto result = std::to_chars(dst, dst + MAX_SIGNED_DECIMAL_LENGTH, value);
     *result.ptr = '\0';
@@ -247,6 +252,44 @@ namespace
 
     char temp[MAX_SIGNED_DECIMAL_LENGTH + 1];
     const size_t len = WriteInt(temp, value);
+    CopyBounded(dst, left, temp, len);
+  }
+
+  // dst has room for any unsigned int and its terminating null.
+  inline size_t WriteUInt(char* dst, unsigned int value)
+  {
+#if LOGME_INT2STR_JEAIII
+    static_assert(sizeof(unsigned int) == sizeof(uint32_t));
+    static_assert(MAX_UNSIGNED_DECIMAL_LENGTH >= Jeaiii::MAX_INT_LENGTH - 1);
+    char* end = Jeaiii::FormatUInt32(dst, value);
+    *end = '\0';
+    return static_cast<size_t>(end - dst);
+#else
+    const auto result = std::to_chars(dst, dst + MAX_UNSIGNED_DECIMAL_LENGTH, value);
+    *result.ptr = '\0';
+    return static_cast<size_t>(result.ptr - dst);
+#endif
+  }
+
+  inline void AppendUInt(
+    char*& dst
+    , size_t& left
+    , unsigned int value
+  )
+  {
+    if (left <= 1)
+      return;
+
+    if (left > MAX_UNSIGNED_DECIMAL_LENGTH)
+    {
+      const size_t len = WriteUInt(dst, value);
+      dst += len;
+      left -= len;
+      return;
+    }
+
+    char temp[MAX_UNSIGNED_DECIMAL_LENGTH + 1];
+    const size_t len = WriteUInt(temp, value);
     CopyBounded(dst, left, temp, len);
   }
 
@@ -328,7 +371,7 @@ namespace
       return MAX_SIGNED_DECIMAL_LENGTH;
 
     case FastFormatKind::FORMAT_U:
-      return 10;
+      return MAX_UNSIGNED_DECIMAL_LENGTH;
 
     case FastFormatKind::FORMAT_P:
       return (uint16_t)(2 + sizeof(uintptr_t) * 2);
@@ -369,13 +412,7 @@ namespace
     case FastFormatKind::FORMAT_U:
     {
       unsigned int value = va_arg(args, unsigned int);
-
-      char temp[32];
-      auto rc = std::to_chars(temp, temp + sizeof(temp), value);
-      if (rc.ec != std::errc())
-        return false;
-
-      CopyBounded(dst, left, temp, (size_t)(rc.ptr - temp));
+      AppendUInt(dst, left, value);
       return true;
     }
 

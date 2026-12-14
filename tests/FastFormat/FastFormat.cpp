@@ -5,9 +5,12 @@
 #include <Logme/Context.h>
 #include <Logme/FastFormat.h>
 #include <Logme/Logme.h>
+#include <Logme/Utils.h>
 
+#include <charconv>
 #include <cstdarg>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -553,6 +556,160 @@ TEST(FastFormat, LoggerCacheHitDoesNotTruncateStringThenBounded)
   Be->Clear();
   LogStringThenBounded(file, 4);
   EXPECT_EQ(Be->Line, std::string("file=") + file + " fd=4");
+}
+
+static std::vector<int> IntSamples()
+{
+  std::vector<int> values;
+
+  for (int v = -100000; v <= 100000; v++)
+    values.push_back(v);
+
+  int64_t power = 1;
+  for (int i = 0; i <= 9; i++, power *= 10)
+  {
+    for (int64_t delta = -1; delta <= 1; delta++)
+    {
+      int64_t v = power + delta;
+      if (v <= std::numeric_limits<int>::max())
+      {
+        values.push_back((int)v);
+        values.push_back((int)-v);
+      }
+    }
+  }
+
+  values.push_back(std::numeric_limits<int>::max());
+  values.push_back(std::numeric_limits<int>::max() - 1);
+  values.push_back(std::numeric_limits<int>::min());
+  values.push_back(std::numeric_limits<int>::min() + 1);
+
+  uint32_t x = 12345;
+  for (int i = 0; i < 1000000; i++)
+  {
+    x = x * 1664525u + 1013904223u;
+    values.push_back((int)x);
+  }
+
+  return values;
+}
+
+TEST(FastFormat, PrintIntJeaiiiMatchesToChars)
+{
+  for (int v : IntSamples())
+  {
+    char expected[16];
+    auto rc = std::to_chars(expected, expected + sizeof(expected), v);
+    ASSERT_EQ(rc.ec, std::errc());
+    *rc.ptr = '\0';
+    const int expectedLen = (int)(rc.ptr - expected);
+
+    char buffer[16];
+    std::memset(buffer, 'x', sizeof(buffer));
+    const int len = Logme::PrintIntJeaiii(buffer, 12, v);
+
+    ASSERT_EQ(len, expectedLen) << v;
+    ASSERT_STREQ(buffer, expected) << v;
+  }
+}
+
+TEST(FastFormat, PrintIntJeaiiiRespectsBufferSize)
+{
+  const int values[] = {
+    0, 7, -7, 42, -42, 999, 1000, -12345, 999999, 10000000
+    , 123456789, -987654321, 2147483647, (int)0x80000000
+  };
+
+  for (int v : values)
+  {
+    char expected[16];
+    auto rc = std::to_chars(expected, expected + sizeof(expected), v);
+    ASSERT_EQ(rc.ec, std::errc());
+    *rc.ptr = '\0';
+    const size_t expectedLen = (size_t)(rc.ptr - expected);
+
+    for (size_t size = 0; size <= 13; size++)
+    {
+      char buffer[16];
+      std::memset(buffer, 'x', sizeof(buffer));
+      const int len = Logme::PrintIntJeaiii(buffer, size, v);
+
+      if (size > expectedLen)
+      {
+        EXPECT_EQ(len, (int)expectedLen) << v << " size=" << size;
+        EXPECT_STREQ(buffer, expected) << v << " size=" << size;
+      }
+      else
+      {
+        EXPECT_EQ(len, -1) << v << " size=" << size;
+      }
+
+      for (size_t i = size; i < sizeof(buffer); i++)
+        EXPECT_EQ(buffer[i], 'x') << v << " size=" << size << " i=" << i;
+    }
+  }
+
+  EXPECT_EQ(Logme::PrintIntJeaiii(nullptr, 16, 1), -1);
+}
+
+TEST(FastFormat, UnsignedMatchesSnprintf)
+{
+  std::vector<unsigned> values;
+
+  for (unsigned v = 0; v <= 100000; v++)
+    values.push_back(v);
+
+  uint64_t power = 1;
+  for (int i = 0; i <= 9; i++, power *= 10)
+  {
+    values.push_back((unsigned)(power - 1));
+    values.push_back((unsigned)power);
+    values.push_back((unsigned)(power + 1));
+  }
+
+  values.push_back(std::numeric_limits<unsigned>::max());
+  values.push_back(std::numeric_limits<unsigned>::max() - 1);
+
+  uint32_t x = 54321;
+  for (int i = 0; i < 1000000; i++)
+  {
+    x = x * 1664525u + 1013904223u;
+    values.push_back(x);
+  }
+
+  Logme::ContextCache cache;
+  for (unsigned v : values)
+  {
+    char expected[64];
+    std::snprintf(expected, sizeof(expected), "value=%u!", v);
+
+    char buffer[64];
+    size_t outLen = 0;
+    ASSERT_TRUE(TryFormat(cache, "value=%u!", buffer, sizeof(buffer), &outLen, v)) << v;
+    ASSERT_STREQ(buffer, expected) << v;
+    ASSERT_EQ(outLen, std::strlen(expected)) << v;
+  }
+
+  const unsigned truncated[] = {0, 7, 42, 1000, 123456789, 4294967295u};
+  for (unsigned v : truncated)
+  {
+    for (size_t size = 1; size <= 24; size++)
+    {
+      char expected[64];
+      std::snprintf(expected, size, "value=%u!", v);
+
+      Logme::ContextCache localCache;
+      char buffer[64];
+      std::memset(buffer, 'x', sizeof(buffer));
+      size_t outLen = 0;
+      EXPECT_TRUE(TryFormat(localCache, "value=%u!", buffer, size, &outLen, v));
+      EXPECT_STREQ(buffer, expected) << v << " size=" << size;
+      EXPECT_EQ(outLen, std::strlen(expected)) << v << " size=" << size;
+
+      for (size_t i = size; i < sizeof(buffer); i++)
+        EXPECT_EQ(buffer[i], 'x') << v << " size=" << size << " i=" << i;
+    }
+  }
 }
 
 int main(int argc, char* argv[])

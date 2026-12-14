@@ -5,6 +5,7 @@
 #include <charconv>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 
 #ifndef LOGME_FAST_FORMAT_STATS
 #define LOGME_FAST_FORMAT_STATS 0
@@ -15,12 +16,15 @@
 #include <cstdio>
 #endif
 
-#define LOGME_INT2STR_JEAIII 0
+#ifndef LOGME_INT2STR_JEAIII
+#define LOGME_INT2STR_JEAIII 1
+#endif
 
 using namespace Logme;
 
 namespace
 {
+  constexpr size_t MAX_SIGNED_DECIMAL_LENGTH = std::numeric_limits<int>::digits10 + 2;
   constexpr int FAST_FORMAT_CACHE_SIZE = 2;
   constexpr int FAST_FORMAT_SCAN_LIMIT = 48;
 
@@ -211,6 +215,19 @@ namespace
     *dst = '\0';
   }
 
+  // dst has room for any signed int and its terminating null.
+  inline size_t WriteInt(char* dst, int value)
+  {
+#if LOGME_INT2STR_JEAIII
+    const int len = Logme::PrintIntJeaiii(dst, MAX_SIGNED_DECIMAL_LENGTH + 1, value);
+    return len < 0 ? 0 : static_cast<size_t>(len);
+#else
+    const auto result = std::to_chars(dst, dst + MAX_SIGNED_DECIMAL_LENGTH, value);
+    *result.ptr = '\0';
+    return static_cast<size_t>(result.ptr - dst);
+#endif
+  }
+
   inline void AppendInt(
     char*& dst
     , size_t& left
@@ -220,25 +237,17 @@ namespace
     if (left <= 1)
       return;
 
-    char temp[32];
+    if (left > MAX_SIGNED_DECIMAL_LENGTH)
+    {
+      const size_t len = WriteInt(dst, value);
+      dst += len;
+      left -= len;
+      return;
+    }
 
-#if LOGME_INT2STR_JEAIII
-    int len = Logme::PrintIntJeaiii(
-      temp
-      , sizeof(temp)
-      , value
-    );
-    if (len < 0)
-      return;
-    
-    CopyBounded(dst, left, temp, (size_t)len);
-#else
-    auto rc = std::to_chars(temp, temp + sizeof(temp), value);
-    if (rc.ec != std::errc())
-      return;
-    
-    CopyBounded(dst, left, temp, (size_t)(rc.ptr - temp));
-#endif
+    char temp[MAX_SIGNED_DECIMAL_LENGTH + 1];
+    const size_t len = WriteInt(temp, value);
+    CopyBounded(dst, left, temp, len);
   }
 
   inline void AddDetectSpecStat(FastFormatKind kind)
@@ -316,7 +325,7 @@ namespace
     {
     case FastFormatKind::FORMAT_D:
     case FastFormatKind::FORMAT_I:
-      return 11;
+      return MAX_SIGNED_DECIMAL_LENGTH;
 
     case FastFormatKind::FORMAT_U:
       return 10;

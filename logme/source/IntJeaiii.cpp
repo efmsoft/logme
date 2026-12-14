@@ -9,6 +9,16 @@ int Logme::PrintIntJeaiii(
   , int value
 )
 {
+  // Either end of a digit pair can be at an odd byte address.
+  static_assert(sizeof(short) == 2);
+#if defined(__GNUC__) || defined(__clang__)
+  typedef short DigitPair __attribute__((aligned(1), may_alias));
+#elif defined(_MSC_VER) && !defined(_M_IX86)
+  using DigitPair = __unaligned short;
+#else
+  using DigitPair = short;
+#endif
+
   static const char DIGITS[201] =
     "00010203040506070809"
     "10111213141516171819"
@@ -20,6 +30,7 @@ int Logme::PrintIntJeaiii(
     "70717273747576777879"
     "80818283848586878889"
     "90919293949596979899";
+  const DigitPair* const pairs = (const DigitPair*)DIGITS;
 
   if (buffer == nullptr || size == 0)
     return -1;
@@ -57,8 +68,7 @@ int Logme::PrintIntJeaiii(
     if (size < 3)
       return -1;
 
-    p[0] = DIGITS[u * 2];
-    p[1] = DIGITS[u * 2 + 1];
+    *(DigitPair*)p = pairs[u];
     p[2] = 0;
     return (int)(p - buffer + 2);
   }
@@ -77,8 +87,7 @@ int Logme::PrintIntJeaiii(
     v /= 100;
 
     q -= 2;
-    q[0] = DIGITS[r * 2];
-    q[1] = DIGITS[r * 2 + 1];
+    *(DigitPair*)q = pairs[r];
 
     if (v < 10)
     {
@@ -87,8 +96,7 @@ int Logme::PrintIntJeaiii(
     else
     {
       q -= 2;
-      q[0] = DIGITS[v * 2];
-      q[1] = DIGITS[v * 2 + 1];
+      *(DigitPair*)q = pairs[v];
     }
 
     int total = (int)(p + len - buffer);
@@ -118,8 +126,7 @@ int Logme::PrintIntJeaiii(
     uint32_t r = v - q2 * 100;
 
     q -= 2;
-    q[0] = DIGITS[r * 2];
-    q[1] = DIGITS[r * 2 + 1];
+    *(DigitPair*)q = pairs[r];
 
     v = q2;
   }
@@ -131,8 +138,7 @@ int Logme::PrintIntJeaiii(
   else
   {
     q -= 2;
-    q[0] = DIGITS[v * 2];
-    q[1] = DIGITS[v * 2 + 1];
+    *(DigitPair*)q = pairs[v];
   }
 
   int total = (int)(out - buffer);

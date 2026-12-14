@@ -1,4 +1,5 @@
 #include <cassert>
+#include <climits>
 #include <string>
 #include <string.h>
 
@@ -982,6 +983,20 @@ const char* Context::Apply(const ChannelPtr& ch, OutputFlags flags, int& nc)
   }
 
   *Buffer = '\0';
+
+  OutputFlags other = flags;
+  other.Eol = 0;
+  if (other.Value == 0 && !GetRepeatCount(*this) && TempBufferSize < INT_MAX &&
+      TempBufferSize + flags.Eol + 1 <= TempBufferCapacity)
+  {
+    char* end = const_cast<char*>(text) + TempBufferSize;
+    if (flags.Eol) *end++ = '\n';
+    *end = '\0';
+    LastData = text;
+    nc = LastLen = int(TempBufferSize) + flags.Eol;
+    Applied.Value = flags.Value;
+    return CountLoggedBytesAndReturn(*this, ch, nc, LastData);
+  }
 
   int nTimestamp = 0;
   if (flags.Timestamp != TIME_FORMAT_NONE)

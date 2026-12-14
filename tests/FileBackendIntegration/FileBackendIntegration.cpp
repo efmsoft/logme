@@ -301,6 +301,18 @@ TEST(FileIo, WriteAllVectorCompletesPartialVectorWrites)
 }
 #endif
 
+TEST_F(FileBackendIntegrationTest, EmptyFlushDoesNotSuppressFirstWrite)
+{
+  ASSERT_TRUE(Backend->CreateLog(Active.string().c_str()));
+  Channel->AddBackend(Backend);
+
+  Channel->Flush();
+  ASSERT_FALSE(Backend->HasEvents());
+  LogmeI(Channel, "first");
+  Channel->Flush();
+  EXPECT_EQ(ReadFile(Active), "first");
+}
+
 TEST_F(FileBackendIntegrationTest, CreateLogCreatesMissingDirectoryAfterOpenFailure)
 {
   fs::path file = Dir / "missing" / "nested" / "active.log";

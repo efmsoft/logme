@@ -188,7 +188,8 @@ FileBackend::FileBackend(ChannelPtr owner)
     }()
     , GetMemoryUsageTracker()
   )
-  , QueuedBytes(0)
+  , AcceptedBytes(0)
+  , RetiredBytes(0)
   , TimeRotationPolicy(new FileTimeRotationPolicy())
   , MaxParts(2)
   , RetentionMaxAge(0)
@@ -510,6 +511,17 @@ bool FileBackend::IsAsyncSupported() const
   return true;
 }
 
+std::uint64_t FileBackend::GetPendingBytes() const
+{
+  for (;;)
+  {
+    const auto retired = RetiredBytes.load(std::memory_order_acquire);
+    const auto accepted = AcceptedBytes.load(std::memory_order_acquire);
+    if (RetiredBytes.load(std::memory_order_acquire) == retired)
+      return accepted - retired;
+  }
+}
+
 void FileBackend::Flush()
 {
   if (!GetAsync())
@@ -526,10 +538,15 @@ void FileBackend::Flush()
       break;
   }
 
+  // Before the first append there is no registered writer to notify.
+  // Leaving RIGHT_NOW set would suppress the first real flush request.
+  if (GetPendingBytes() == 0)
+    return;
+
   RequestFlush(RIGHT_NOW, FlushRequestSource::FLUSH);
 
   std::unique_lock locker(BufferLock);
-  Done.wait(locker, [this]() { return QueuedBytes.load(std::memory_order_relaxed) == 0; });
+  Done.wait(locker, [this]() { return GetPendingBytes() == 0; });
 }
 
 void FileBackend::Freeze()
@@ -543,7 +560,7 @@ void FileBackend::Freeze()
 
 bool FileBackend::IsIdle() const
 {
-  return QueuedBytes.load(std::memory_order_relaxed) == 0 && (ShutdownFlag.load(std::memory_order_relaxed) || Registered.load(std::memory_order_relaxed) == false);
+  return GetPendingBytes() == 0 && (ShutdownFlag.load(std::memory_order_relaxed) || Registered.load(std::memory_order_relaxed) == false);
 }
 
 uint64_t FileBackend::GetFlushTime() const
@@ -704,7 +721,7 @@ void FileBackend::CloseLog()
 
 bool FileBackend::TestFileInUse(const std::string& file) const
 {
-  if (!IsLogOpen())
+  if (!IsLogOpen(GetAsync()))
     return false;
 
   return Name == file;
@@ -712,7 +729,7 @@ bool FileBackend::TestFileInUse(const std::string& file) const
 
 size_t FileBackend::GetSize()
 {
-  if (!IsLogOpen())
+  if (!IsLogOpen(GetAsync()))
     return static_cast<size_t>(-1);
 
   return CurrentSize;
@@ -744,10 +761,11 @@ void FileBackend::RegisterAsync()
 void FileBackend::Display(Context& context)
 {
   FILE_CNT(GlobalDisplayCalls.fetch_add(1, std::memory_order_relaxed));
-  if (!IsLogOpen() || ShutdownFlag.load(std::memory_order_relaxed))
+  const bool async = GetAsync();
+  if (!IsLogOpen(async) || ShutdownFlag.load(std::memory_order_relaxed))
     return;
 
-  if (GetAsync())
+  if (async)
     RegisterAsync();
 
   std::time_t completedArchiveTime = 0;
@@ -765,7 +783,7 @@ void FileBackend::Display(Context& context)
 
   int nc;
   const char* buffer = context.Apply(Owner, Owner->GetFlags(), nc);
-  size_t outputBytes = AppendStringInternal(buffer, nc);
+  size_t outputBytes = AppendStringWithMode(buffer, nc, async);
 
   Logger* logger = Owner->GetOwner();
   if (outputBytes != 0 && logger->GetActiveLogStatisticsFast() != nullptr)
@@ -820,15 +838,21 @@ void FileBackend::AppendString(const char* text, size_t len)
 {
   std::lock_guard guard(Owner->GetDataLock());
 
-  if (!IsLogOpen() || ShutdownFlag.load(std::memory_order_relaxed))
+  const bool async = GetAsync();
+  if (!IsLogOpen(async) || ShutdownFlag.load(std::memory_order_relaxed))
     return;
 
-  if (GetAsync())
+  if (async)
     RegisterAsync();
-  (void)AppendStringInternal(text, len);
+  (void)AppendStringWithMode(text, len, async);
 }
 
 size_t FileBackend::AppendStringInternal(const char* text, size_t len)
+{
+  return AppendStringWithMode(text, len, GetAsync());
+}
+
+size_t FileBackend::AppendStringWithMode(const char* text, size_t len, bool async)
 {
   if (text == nullptr)
     return 0;
@@ -836,35 +860,35 @@ size_t FileBackend::AppendStringInternal(const char* text, size_t len)
   if (len == (size_t)-1)
     len = strlen(text);
 
-  return AppendObfuscated(text, len);
+  const auto* key = Owner->GetOwner()->GetObfuscationKey();
+  if (key == nullptr)
+    return AppendOutputData(text, len, async);
+
+  return AppendObfuscated(text, len, key, async);
 }
 
-size_t FileBackend::AppendObfuscated(const char* text, size_t add)
+size_t FileBackend::AppendObfuscated(const char* text, size_t add, const ObfKey* key, bool async)
 {
-  auto key = Owner->GetOwner()->GetObfuscationKey();
-  if (key == nullptr)
-    return AppendOutputData(text, add);
-
   auto output = ObfCalcRecordSize(add);
   if (output < 4ULL * 1024)
   {
     size_t size = 0;
     uint8_t buffer[4ULL * 1024];
     if (ObfEncryptRecord(key, &Nonce, (const uint8_t*)text, add, buffer, sizeof(buffer), &size))
-      return AppendOutputData((const char*)buffer, size);
+      return AppendOutputData((const char*)buffer, size, async);
   }
   else
   {
     size_t size = 0;
     std::vector<uint8_t> buffer(output);
     if (ObfEncryptRecord(key, &Nonce, (const uint8_t*)text, add, buffer.data(), buffer.size(), &size))
-      return AppendOutputData((const char*)buffer.data(), size);
+      return AppendOutputData((const char*)buffer.data(), size, async);
   }
 
   return 0;
 }
 
-size_t FileBackend::AppendOutputData(const char* text, size_t add)
+size_t FileBackend::AppendOutputData(const char* text, size_t add, bool async)
 {
   if (ShutdownFlag.load(std::memory_order_relaxed))
     return 0;
@@ -872,7 +896,7 @@ size_t FileBackend::AppendOutputData(const char* text, size_t add)
   if (add == 0)
     return 0;
 
-  if (!GetAsync())
+  if (!async)
   {
     FILE_CNT(GlobalAppendCalls.fetch_add(1, std::memory_order_relaxed));
     FILE_CNT(GlobalInputBytes.fetch_add(add, std::memory_order_relaxed));
@@ -881,7 +905,7 @@ size_t FileBackend::AppendOutputData(const char* text, size_t add)
     if (!ApplySizeLimit(add))
       return 0;
 
-    int rc = GetActiveIo().WriteAll(text, add);
+    int rc = GetActiveIo(async).WriteAll(text, add);
     if (rc < 0)
     {
       FILE_CNT(GlobalWriteErrors.fetch_add(1, std::memory_order_relaxed));
@@ -898,12 +922,9 @@ size_t FileBackend::AppendOutputData(const char* text, size_t add)
   bool firstData = false;
 
   uint64_t flushTime = FlushTime.load(std::memory_order_relaxed);
-  uint64_t firstWriteTime = GetTimeInMillisec64();
-
-  if (flushTime != 0 && flushTime != RIGHT_NOW)
-    firstWriteTime = flushTime > FlushAfter
-      ? flushTime - FlushAfter
-      : firstWriteTime;
+  uint64_t firstWriteTime = flushTime != RIGHT_NOW && flushTime > FlushAfter
+    ? flushTime - FlushAfter
+    : GetTimeInMillisec64();
 
   if (Queue.Append(text, add, firstWriteTime, needSignal, firstData) == false)
   {
@@ -919,7 +940,10 @@ size_t FileBackend::AppendOutputData(const char* text, size_t add)
   FILE_CNT(GlobalAppendCalls.fetch_add(1, std::memory_order_relaxed));
   FILE_CNT(GlobalInputBytes.fetch_add(add, std::memory_order_relaxed));
 
-  size_t queued = QueuedBytes.fetch_add(add, std::memory_order_relaxed) + add;
+  // Appenders to this backend are serialized by the owning channel.
+  const auto accepted = AcceptedBytes.load(std::memory_order_relaxed) + add;
+  AcceptedBytes.store(accepted, std::memory_order_release);
+  const auto queued = accepted - RetiredBytes.load(std::memory_order_acquire);
   size_t usedBuffers = Queue.GetUsedBuffers();
   flushTime = FlushTime.load(std::memory_order_relaxed);
 
@@ -1055,7 +1079,12 @@ bool FileBackend::HasEvents() const
 
 FileIo& FileBackend::GetActiveIo()
 {
-  if (!GetAsync())
+  return GetActiveIo(GetAsync());
+}
+
+FileIo& FileBackend::GetActiveIo(bool async)
+{
+  if (!async)
   {
     if (!BufferedIo)
       BufferedIo = std::make_unique<BufferedFileIo>(this);
@@ -1066,17 +1095,12 @@ FileIo& FileBackend::GetActiveIo()
   return *this;
 }
 
-const FileIo& FileBackend::GetActiveIo() const
+bool FileBackend::IsLogOpen(bool async) const
 {
-  if (!GetAsync() && BufferedIo)
-    return *BufferedIo;
+  if (!async && BufferedIo)
+    return BufferedIo->IsOpen();
 
-  return *this;
-}
-
-bool FileBackend::IsLogOpen() const
-{
-  return GetActiveIo().IsOpen();
+  return FileIo::IsOpen();
 }
 
 FileManagerFactory& FileBackend::GetFactory() const
@@ -1259,7 +1283,7 @@ bool FileBackend::WriteReadyData(std::vector<DataBufferPtr>& data)
       , std::memory_order_relaxed
     ));
 
-    if (QueuedBytes.load(std::memory_order_relaxed) == 0)
+    if (GetPendingBytes() == 0)
     {
       std::lock_guard guard(BufferLock);
       Done.notify_all();
@@ -1458,14 +1482,14 @@ bool FileBackend::WriteReadyData(std::vector<DataBufferPtr>& data)
   }
 
   if (bytes != 0)
-    QueuedBytes.fetch_sub(bytes, std::memory_order_relaxed);
+    RetiredBytes.fetch_add(bytes, std::memory_order_release);
 
   Queue.Recycle(data);
 
   if (!Queue.HasCurrentDataFlagged() && !Queue.HasReady())
     Queue.TrimFreeBuffersIfIdle();
 
-  if (QueuedBytes.load(std::memory_order_relaxed) == 0)
+  if (GetPendingBytes() == 0)
   {
     std::lock_guard guard(BufferLock);
     Done.notify_all();
@@ -1481,7 +1505,7 @@ bool FileBackend::PublishCurrentCounted(
 {
 #if FILE_ENABLE_FLUSH_SOURCE_COUNTERS
   const std::uint64_t oldest = Queue.GetOldestDataTime();
-  const std::uint64_t queued = QueuedBytes.load(std::memory_order_relaxed);
+  const std::uint64_t queued = GetPendingBytes();
 
   if (source == PublishCurrentSource::FLUSH)
     GlobalPublishFromFlushCalls.fetch_add(1, std::memory_order_relaxed);
@@ -1667,7 +1691,7 @@ bool FileBackend::WorkerFunc()
 void FileBackend::OnShutdown()
 {
   FILE_CNT(GlobalShutdownCalls.fetch_add(1, std::memory_order_relaxed));
-  while (QueuedBytes.load(std::memory_order_relaxed) != 0)
+  while (GetPendingBytes() != 0)
   {
     if (!WriteReadyData(ReadyData))
     {

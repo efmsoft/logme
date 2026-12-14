@@ -183,7 +183,9 @@ namespace Logme
     std::mutex BufferLock;
 
     BufferQueue Queue;
-    std::atomic<size_t> QueuedBytes;
+    std::atomic<std::uint64_t> AcceptedBytes;
+    std::atomic<std::uint64_t> RetiredBytes;
+    std::uint64_t GetPendingBytes() const;
 
     std::condition_variable Shutdown;
     std::condition_variable Done;
@@ -306,8 +308,8 @@ namespace Logme
     class FileManagerFactory& GetFactory() const;
     class CompressionManagerFactory& GetCompressionFactory() const;
     FileIo& GetActiveIo();
-    const FileIo& GetActiveIo() const;
-    bool IsLogOpen() const;
+    FileIo& GetActiveIo(bool async);
+    bool IsLogOpen(bool async) const;
 
     void SubmitCompletedFile(const std::string& file);
     std::regex BuildCleanPattern() const;
@@ -319,8 +321,9 @@ namespace Logme
     );
     bool ApplySizeLimit(size_t add);
     void Truncate();
-    size_t AppendObfuscated(const char* text, size_t add);
-    size_t AppendOutputData(const char* text, size_t add);
+    size_t AppendStringWithMode(const char* text, size_t len, bool async);
+    size_t AppendObfuscated(const char* text, size_t add, const ObfKey* key, bool async);
+    size_t AppendOutputData(const char* text, size_t add, bool async);
     enum class FlushRequestSource
     {
       UNKNOWN,

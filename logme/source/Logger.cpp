@@ -126,6 +126,7 @@ Logger::Logger()
 
 Logger::~Logger()
 {
+  HomeDirectoryWatchDog.Stop();
   StopLogStatistics();
   ConsoleFactory.SetStopping();
   WindowsEventLogFactory.SetStopping();
@@ -141,6 +142,7 @@ void Logger::Shutdown()
 {
   if (Instance)
   {
+    Instance->HomeDirectoryWatchDog.Stop();
     Instance->StopControlServer();
     Instance->DeleteAllChannels();
     Instance->Factory.Shutdown();

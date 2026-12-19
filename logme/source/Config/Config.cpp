@@ -135,6 +135,8 @@ bool Logger::LoadConfiguration(
     return false;
   }
 
+  // The watchdog reads HomeDirectory and the current file backends.
+  HomeDirectoryWatchDog.Stop();
   bool rc = CreateChannels(arr);
   ReplaceChannels(arr);
 

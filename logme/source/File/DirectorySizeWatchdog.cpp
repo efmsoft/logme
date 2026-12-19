@@ -1,9 +1,11 @@
 #include <algorithm>
+#include <exception>
 #include <filesystem>
 #include <unordered_set>
 
 #include <Logme/File/DirectorySizeWatchdog.h>
 #include <Logme/Logme.h>
+#include <Logme/Time/datetime.h>
 #include <Logme/Utils.h>
 
 using namespace Logme;
@@ -65,13 +67,15 @@ void DirectorySizeWatchdog::SetTestInUse(TTestFileInUse testInUse)
 
 void DirectorySizeWatchdog::Stop()
 {
-  if (Worker.joinable())
-  {
-    StopFlag.store(true);
-    StopCondition.notify_one();
+  if (!Worker.joinable())
+    return;
 
-    Worker.join();
+  {
+    std::lock_guard guard(Lock);
+    StopFlag.store(true);
   }
+  StopCondition.notify_one();
+  Worker.join();
 }
 
 bool DirectorySizeWatchdog::Run()
@@ -89,19 +93,45 @@ bool DirectorySizeWatchdog::Run()
     return false;
 
   StopFlag = false;
-  Worker = std::thread(&DirectorySizeWatchdog::WorkerProc, this);
+  try
+  {
+    Worker = std::thread(&DirectorySizeWatchdog::WorkerProc, this);
+  }
+  catch (const std::exception& e)
+  {
+    LogmeE(CHINT, "Failed to start directory size watchdog: %s", e.what());
+    return false;
+  }
 
   return true;
 }
 
 void DirectorySizeWatchdog::WorkerProc()
 {
-  RenameThread(uint64_t(-1), "DirectorySizeWatchdog");
-
-  while (!StopFlag.load()) 
+  try
   {
-    Monitor();
- 
+    RenameThread(uint64_t(-1), "DirectorySizeWatchdog");
+  }
+  catch (...)
+  {
+    LogmeW(CHINT, "Failed to name directory size watchdog thread");
+  }
+
+  while (!StopFlag.load())
+  {
+    try
+    {
+      Monitor();
+    }
+    catch (const std::exception& e)
+    {
+      LogmeE(CHINT, "Log directory check failed for %s: %s", TargetDirectory.c_str(), e.what());
+    }
+    catch (...)
+    {
+      LogmeE(CHINT, "Log directory check failed for %s: unknown exception", TargetDirectory.c_str());
+    }
+
     std::unique_lock<std::mutex> lock(Lock);
     StopCondition.wait_for(
       lock
@@ -118,28 +148,27 @@ bool DirectorySizeWatchdog::LimitExeeded(uintmax_t& total_size)
 
   std::unordered_set<std::string> ext_set(Extensions.begin(), Extensions.end());
 
-  auto rdi = fs::recursive_directory_iterator(
-    TargetDirectory
-    , fs::directory_options::skip_permission_denied
-  );
-
+  std::error_code ec;
   total_size = 0;
-
-  for (const auto& e : rdi)
+  for (fs::recursive_directory_iterator it(TargetDirectory, fs::directory_options::skip_permission_denied, ec), end;
+       !ec && it != end; it.increment(ec))
   {
-    if (StopFlag.load()) 
-      break;
+    if (StopFlag.load())
+      return false;
 
-    if (!fs::is_regular_file(e.status())) 
+    if (!it->is_regular_file(ec) || !ext_set.contains(it->path().extension().string()))
       continue;
 
-    auto ext = e.path().extension().string();
-    if (ext_set.find(ext) == ext_set.end()) continue;
-
-    std::error_code ec;
-    uintmax_t fsize = fs::file_size(e, ec);
+    // On Windows a directory entry can still show the size before an open log grew.
+    const auto fsize = fs::file_size(it->path(), ec);
     if (!ec)
       total_size += fsize;
+  }
+
+  if (ec)
+  {
+    LogmeE(CHINT, "Unable to scan %s: %s", TargetDirectory.c_str(), ec.message().c_str());
+    return false;
   }
 
   if (total_size > MaximalSize)
@@ -193,26 +222,36 @@ void DirectorySizeWatchdog::DeleteFiles(
   const std::deque<FileInfo>& files
 )
 {
-  LogmeI(CHINT, "Deleting %zu files", files.size());
+  const auto start = GetTimeInMillisec64();
+  size_t deleted = 0;
+  size_t errors = 0;
+  uintmax_t bytes = 0;
 
-  for (const auto& file : files) 
+  for (const auto& file : files)
   {
+    if (StopFlag.load())
+      break;
+
     std::error_code ec;
-    fs::remove(file.Path, ec);
-
-    if (ec)
+    if (fs::remove(file.Path, ec))
     {
-      std::string path = file.Path.string();
-      std::string err = ec.message();
-
-      LogmeE(CHINT, "unable to delete %s: %s", path.c_str(), err.c_str());
+      ++deleted;
+      bytes += file.Size;
     }
-    else
+    else if (ec && ++errors <= 10)
     {
-      std::string path = file.Path.string();
-      LogmeW(CHINT, "%s was deleted", path.c_str());
+      LogmeE(CHINT, "Unable to delete %s: %s", file.Path.string().c_str(), ec.message().c_str());
     }
   }
+
+  LogmeI(
+    CHINT
+    , "Log file deletion: files=%zu, bytes=%llu, elapsed=%llu ms, errors=%zu"
+    , deleted
+    , (unsigned long long)bytes
+    , (unsigned long long)(GetTimeInMillisec64() - start)
+    , errors
+  );
 }
 
 std::deque<DirectorySizeWatchdog::FileInfo> DirectorySizeWatchdog::Collect(
@@ -227,31 +266,25 @@ std::deque<DirectorySizeWatchdog::FileInfo> DirectorySizeWatchdog::Collect(
 
   std::deque<FileInfo> candidate_files;
 
-  auto rdi = fs::recursive_directory_iterator(
-    TargetDirectory
-    , fs::directory_options::skip_permission_denied
-  );
-
-  for (const auto& entry : rdi) 
+  std::error_code ec;
+  for (fs::recursive_directory_iterator it(TargetDirectory, fs::directory_options::skip_permission_denied, ec), end;
+       !ec && it != end; it.increment(ec))
   {
-    if (StopFlag.load()) 
-      break;
+    if (StopFlag.load())
+      return {};
 
-    if (!fs::is_regular_file(entry.status())) 
+    const auto& entry = *it;
+    if (!entry.is_regular_file(ec) || !ext_set.contains(entry.path().extension().string()))
       continue;
-
-    auto ext = entry.path().extension().string();
-    if (ext_set.find(ext) == ext_set.end()) continue;
 
     if (TestInUse && TestInUse(entry.path().string()))
       continue;
 
-    std::error_code ec;
-    uintmax_t fsize = fs::file_size(entry, ec);
+    const auto fsize = entry.file_size(ec);
     if (ec)
       continue;
 
-    auto ftime = fs::last_write_time(entry, ec);
+    const auto ftime = entry.last_write_time(ec);
     if (ec)
       continue;
     auto sctp = std::chrono::time_point_cast<std::chrono::system_clock::duration>(
@@ -265,15 +298,22 @@ std::deque<DirectorySizeWatchdog::FileInfo> DirectorySizeWatchdog::Collect(
     );
   }
 
+  if (ec)
+  {
+    LogmeE(CHINT, "Unable to scan %s: %s", TargetDirectory.c_str(), ec.message().c_str());
+    return {};
+  }
+
   return candidate_files;
 }
 
 void DirectorySizeWatchdog::Monitor()
 {
   uintmax_t total_size = 0;
-  if (!LimitExeeded(total_size))
+  if (!LimitExeeded(total_size) || StopFlag.load())
     return;
 
   auto candidate = Collect(total_size);
-  DeleteFiles(candidate);
+  if (!StopFlag.load())
+    DeleteFiles(candidate);
 }

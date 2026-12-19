@@ -1,14 +1,22 @@
 #include <gtest/gtest.h>
 
+#include <Logme/Backend/BufferBackend.h>
 #include <Logme/File/DirectorySizeWatchdog.h>
 #include <Logme/File/RetentionCleaner.h>
+#include <Logme/Logger.h>
+
+#ifdef USE_JSONCPP
+#include <json/json.h>
+#endif
 
 #include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <regex>
+#include <stdexcept>
 #include <string>
 #include <thread>
 
@@ -126,6 +134,19 @@ namespace
     fs::path Middle;
     fs::path Newest;
 
+    template<class Predicate>
+    bool WaitUntil(Predicate ready)
+    {
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+      while (!ready())
+      {
+        if (std::chrono::steady_clock::now() >= deadline)
+          return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      }
+      return true;
+    }
+
     void WriteLogs(std::size_t oldestKiB, std::size_t middleKiB, std::size_t newestKiB)
     {
       Oldest = Dir / "oldest.log";
@@ -137,29 +158,18 @@ namespace
       WriteFile(Newest, newestKiB * 1024, std::chrono::hours(24));
     }
 
-    void RunWatchdog(std::uint64_t limit)
+    void RunWatchdog(std::uint64_t limit, const fs::path& lastDeleted)
     {
       const auto target = Dir.string();
-      std::atomic<unsigned> visits(0);
-      Logme::DirectorySizeWatchdog watchdog(target, [&](const std::string&) {
-        ++visits;
-        return false;
-      });
+      Logme::DirectorySizeWatchdog watchdog(target, {});
       watchdog.SetExtensions({".log"});
       watchdog.SetMaximalSize(limit);
-      watchdog.SetPeriodicity(20);
+      watchdog.SetPeriodicity(60000);
       ASSERT_TRUE(watchdog.Run());
 
-      // Wait for a deletion or a second pass over the three files.
-      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-      while (visits <= 3 && fs::exists(Oldest) && fs::exists(Middle) && fs::exists(Newest)
-        && std::chrono::steady_clock::now() < deadline)
-      {
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-      }
-
+      // Stop can interrupt a batch, so wait for the last expected deletion.
+      ASSERT_TRUE(WaitUntil([&] { return !fs::exists(lastDeleted); }));
       watchdog.Stop();
-      ASSERT_GT(visits.load(), 0u);
     }
   };
 }
@@ -306,7 +316,7 @@ TEST(RetentionCleaner, MissingDirectoryDoesNotFail)
 TEST_F(DirectorySizeWatchdogTest, DeletesOldestFileFirst)
 {
   ASSERT_NO_FATAL_FAILURE(WriteLogs(10, 10, 10));
-  ASSERT_NO_FATAL_FAILURE(RunWatchdog(20 * 1024));
+  ASSERT_NO_FATAL_FAILURE(RunWatchdog(20 * 1024, Oldest));
 
   EXPECT_FALSE(fs::exists(Oldest));
   EXPECT_TRUE(fs::exists(Middle));
@@ -317,7 +327,7 @@ TEST_F(DirectorySizeWatchdogTest, EnforcesLimitWhenExcessIsSmallerThanOneFile)
 {
   const std::uint64_t limit = 29 * 1024;
   ASSERT_NO_FATAL_FAILURE(WriteLogs(10, 10, 10));
-  ASSERT_NO_FATAL_FAILURE(RunWatchdog(limit));
+  ASSERT_NO_FATAL_FAILURE(RunWatchdog(limit, Oldest));
 
   std::uintmax_t remaining = 0;
   for (const auto& file : fs::directory_iterator(Dir))
@@ -329,9 +339,137 @@ TEST_F(DirectorySizeWatchdogTest, EnforcesLimitWhenExcessIsSmallerThanOneFile)
 TEST_F(DirectorySizeWatchdogTest, DeletesNextOldestFileWhenFirstIsTooSmall)
 {
   ASSERT_NO_FATAL_FAILURE(WriteLogs(3, 10, 15));
-  ASSERT_NO_FATAL_FAILURE(RunWatchdog(20 * 1024));
+  ASSERT_NO_FATAL_FAILURE(RunWatchdog(20 * 1024, Middle));
 
   EXPECT_FALSE(fs::exists(Oldest));
   EXPECT_FALSE(fs::exists(Middle));
   EXPECT_TRUE(fs::exists(Newest));
 }
+
+TEST_F(DirectorySizeWatchdogTest, RetriesAfterCallbackExceptionAndSkipsActiveFile)
+{
+  ASSERT_NO_FATAL_FAILURE(WriteLogs(10, 10, 10));
+  const auto target = Dir.string();
+  bool first = true;
+  Logme::DirectorySizeWatchdog watchdog(target, [&](const std::string& path) {
+    if (first)
+    {
+      first = false;
+      throw std::runtime_error("injected file check failure");
+    }
+    return fs::path(path) == Oldest;
+  });
+  watchdog.SetExtensions({".log"});
+  watchdog.SetMaximalSize(20 * 1024);
+  watchdog.SetPeriodicity(20);
+  ASSERT_TRUE(watchdog.Run());
+  ASSERT_TRUE(WaitUntil([&] { return !fs::exists(Middle); }));
+  watchdog.Stop();
+
+  EXPECT_FALSE(first);
+  EXPECT_TRUE(fs::exists(Oldest));
+  EXPECT_TRUE(fs::exists(Newest));
+}
+
+TEST_F(DirectorySizeWatchdogTest, CountsBytesAppendedToAnOpenLog)
+{
+  const auto old = Dir / "old.log";
+  const auto active = Dir / "active.log";
+  ASSERT_NO_FATAL_FAILURE(WriteFile(old, 1024, std::chrono::hours(2)));
+  ASSERT_NO_FATAL_FAILURE(WriteFile(active, 1024, std::chrono::hours(1)));
+  std::ofstream writer(active, std::ios::binary | std::ios::app);
+  ASSERT_TRUE(writer << std::string(2048, 'x') << std::flush);
+
+  const auto target = Dir.string();
+  Logme::DirectorySizeWatchdog watchdog(target, [&](const std::string& path) {
+    return fs::path(path) == active;
+  });
+  watchdog.SetExtensions({".log"});
+  watchdog.SetMaximalSize(3072);
+  watchdog.SetPeriodicity(60000);
+  ASSERT_TRUE(watchdog.Run());
+  EXPECT_TRUE(WaitUntil([&] { return !fs::exists(old); }));
+  EXPECT_TRUE(fs::exists(active));
+}
+
+TEST_F(DirectorySizeWatchdogTest, RetriesAfterMissingDirectory)
+{
+  const auto missing = Dir / "missing";
+  const auto target = missing.string();
+  Logme::DirectorySizeWatchdog watchdog(target, {});
+  watchdog.SetExtensions({".log"});
+  watchdog.SetMaximalSize(1);
+  watchdog.SetPeriodicity(20);
+  ASSERT_TRUE(watchdog.Run());
+  // Give the first check time to observe the missing root, also in builds
+  // where the library is compiled without internal logging.
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+  ASSERT_TRUE(fs::create_directories(missing / "nested"));
+  const auto file = missing / "nested" / "old.log";
+  ASSERT_NO_FATAL_FAILURE(WriteFile(Dir / "old.log", 1024, std::chrono::hours(1)));
+  fs::rename(Dir / "old.log", file);
+  EXPECT_TRUE(WaitUntil([&] { return !fs::exists(file); }));
+}
+
+#ifdef USE_JSONCPP
+TEST_F(DirectorySizeWatchdogTest, ReloadDisablesAndRestartsMonitoring)
+{
+  Json::Value config;
+  auto& home = config["home-directory"];
+  home["path"] = Dir.string();
+  auto& dog = home["watch-dog"];
+  dog["enable"] = true;
+  dog["max-size"] = 1;
+  dog["check-periodicity"] = 20;
+  dog["file-extension"].append(".log");
+
+  const auto file = Dir / "old.log";
+  ASSERT_NO_FATAL_FAILURE(WriteFile(file, 1024, std::chrono::hours(1)));
+  Logme::Logger logger;
+  std::string error;
+  ASSERT_TRUE(logger.LoadConfiguration(config.toStyledString(), "", &error)) << error;
+  ASSERT_TRUE(WaitUntil([&] { return !fs::exists(file); }));
+
+  dog["enable"] = false;
+  ASSERT_TRUE(logger.LoadConfiguration(config.toStyledString(), "", &error)) << error;
+  ASSERT_NO_FATAL_FAILURE(WriteFile(file, 1024, std::chrono::hours(1)));
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+  ASSERT_TRUE(fs::exists(file));
+
+  dog["enable"] = true;
+  dog["check-periodicity"] = 60000;
+  ASSERT_TRUE(logger.LoadConfiguration(config.toStyledString(), "", &error)) << error;
+  EXPECT_TRUE(WaitUntil([&] { return !fs::exists(file); }));
+}
+#endif
+
+#if defined(_WIN32) && defined(_DEBUG)
+TEST_F(DirectorySizeWatchdogTest, LimitsDeleteErrorsAndReportsSuccessfulBytes)
+{
+  std::ifstream locked[12];
+  for (int i = 0; i < 12; ++i)
+  {
+    const auto path = Dir / (std::to_string(i) + ".log");
+    ASSERT_NO_FATAL_FAILURE(WriteFile(path, 2, std::chrono::hours(2)));
+    locked[i].open(path);
+    ASSERT_TRUE(locked[i]);
+  }
+  const auto freeFile = Dir / "free.log";
+  ASSERT_NO_FATAL_FAILURE(WriteFile(freeFile, 1024, std::chrono::hours(1)));
+  auto channel = Logme::Instance->CreateChannel(CHINT);
+  auto buffer = std::make_shared<Logme::BufferBackend>(channel);
+  channel->AddBackend(buffer);
+  RunWatchdog(1, freeFile);
+  channel->RemoveBackend(buffer);
+
+  const std::string log(buffer->Buffer.begin(), buffer->Buffer.end());
+  size_t errors = 0;
+  for (auto pos = log.find("Unable to delete"); pos != log.npos; pos = log.find("Unable to delete", pos + 1))
+    ++errors;
+  EXPECT_EQ(errors, 10u) << log;
+  EXPECT_NE(log.find("Log file deletion: files=1, bytes=1024, elapsed="), log.npos);
+  EXPECT_NE(log.find(" ms, errors=12"), log.npos);
+  EXPECT_EQ(log.find("was deleted"), log.npos);
+}
+#endif

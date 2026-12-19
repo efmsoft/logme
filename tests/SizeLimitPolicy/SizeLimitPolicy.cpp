@@ -378,6 +378,16 @@ TEST(SizeLimitPolicy, CleanOnStartCanBeDisabled)
   EXPECT_TRUE(std::filesystem::exists(fixture.Archive1));
   EXPECT_TRUE(std::filesystem::exists(fixture.Archive2));
   EXPECT_TRUE(std::filesystem::exists(fixture.Active));
+
+  const std::string first(1500, 'A');
+  const std::string second(1500, 'B');
+  fixture.Write(first);
+  fixture.Write(second);
+
+  EXPECT_FALSE(std::filesystem::exists(fixture.Archive1));
+  EXPECT_FALSE(std::filesystem::exists(fixture.Archive2));
+  EXPECT_EQ(ReadFile(fixture.Archive3), first);
+  EXPECT_EQ(ReadFile(fixture.Active), second);
 }
 
 TEST(SizeLimitPolicy, DateArchivePatternIncrementsIndexWithinCurrentDate)

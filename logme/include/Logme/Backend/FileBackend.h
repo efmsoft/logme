@@ -204,6 +204,7 @@ namespace Logme
     CompressionRegistrationPtr Compression;
 
     static size_t MaxSizeDefault;
+    static std::atomic<bool> RetentionCleanOnStartDefault;
     static size_t QueueSizeLimitDefault;
     static size_t QueueBufferLimitDefault;
     static uint64_t FlushAfterDefault;
@@ -260,6 +261,9 @@ namespace Logme
 
     LOGMELNK static size_t GetMaxSizeDefault();
     LOGMELNK static void SetMaxSizeDefault(size_t size);
+
+    LOGMELNK static bool GetRetentionCleanOnStartDefault();
+    LOGMELNK static void SetRetentionCleanOnStartDefault(bool enabled);
 
     LOGMELNK static size_t GetQueueSizeLimitDefault();
     LOGMELNK static void SetQueueSizeLimitDefault(size_t size);

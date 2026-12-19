@@ -102,6 +102,26 @@ TEST(FileBackendConfigTest, RejectsConflictingLegacyAndRetentionFileLimits)
   EXPECT_FALSE(backendConfig.Parse(&config));
 }
 
+TEST(FileBackendConfigTest, CleanOnStartUsesDefaultUnlessOverridden)
+{
+  const bool original = Logme::FileBackend::GetRetentionCleanOnStartDefault();
+  EXPECT_TRUE(original);
+  EXPECT_TRUE(Logme::FileBackendConfig().RetentionCleanOnStart);
+
+  Logme::FileBackend::SetRetentionCleanOnStartDefault(false);
+  Logme::FileBackendConfig inherited;
+  Logme::FileBackendConfig overridden;
+  Logme::FileBackend::SetRetentionCleanOnStartDefault(original);
+
+  Json::Value config = MakeFileConfig();
+  ASSERT_TRUE(inherited.Parse(&config));
+  EXPECT_FALSE(inherited.RetentionCleanOnStart);
+
+  config["retention"]["clean-on-start"] = true;
+  ASSERT_TRUE(overridden.Parse(&config));
+  EXPECT_TRUE(overridden.RetentionCleanOnStart);
+}
+
 TEST(FileBackendConfigTest, AcceptsRetentionRules)
 {
   Json::Value config = MakeFileConfig();

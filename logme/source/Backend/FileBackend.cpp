@@ -145,6 +145,7 @@ namespace
 }
 
 size_t FileBackend::MaxSizeDefault = FileBackend::MAX_SIZE_DEFAULT;
+std::atomic<bool> FileBackend::RetentionCleanOnStartDefault(true);
 size_t FileBackend::QueueSizeLimitDefault = FileBackend::QUEUE_SIZE_LIMIT;
 size_t FileBackend::QueueBufferLimitDefault = FileBackend::MAX_TOTAL_BUFFERS;
 uint64_t FileBackend::FlushAfterDefault = FileBackend::FLUSH_AFTER_DEFAULT;
@@ -195,7 +196,7 @@ FileBackend::FileBackend(ChannelPtr owner)
   , MaxParts(2)
   , RetentionMaxAge(0)
   , RetentionMaxTotalSize(0)
-  , RetentionCleanOnStart(true)
+  , RetentionCleanOnStart(GetRetentionCleanOnStartDefault())
   , GzipCompression(false)
   , RuntimeStatistics(nullptr)
   , RuntimeStatisticsGeneration(0)
@@ -222,6 +223,16 @@ void FileBackend::SetMaxSizeDefault(size_t size)
 size_t FileBackend::GetMaxSizeDefault()
 {
   return MaxSizeDefault;
+}
+
+bool FileBackend::GetRetentionCleanOnStartDefault()
+{
+  return RetentionCleanOnStartDefault.load(std::memory_order_relaxed);
+}
+
+void FileBackend::SetRetentionCleanOnStartDefault(bool enabled)
+{
+  RetentionCleanOnStartDefault.store(enabled, std::memory_order_relaxed);
 }
 
 void FileBackend::SetFlushAfterDefault(uint64_t ms)

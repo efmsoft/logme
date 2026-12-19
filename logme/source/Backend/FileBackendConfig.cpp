@@ -115,7 +115,7 @@ FileBackendConfig::FileBackendConfig()
   , MaxParts(2)
   , RetentionMaxAge(0)
   , RetentionMaxTotalSize(0)
-  , RetentionCleanOnStart(true)
+  , RetentionCleanOnStart(FileBackend::GetRetentionCleanOnStartDefault())
   , GzipCompression(false)
 {
   Async = true;

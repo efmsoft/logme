@@ -104,7 +104,7 @@ Disabled values:
 - `retention.max-age = 0` disables age-based cleanup;
 - `retention.max-total-size = 0` disables total-size cleanup.
 
-`clean-on-start` runs retention after configuration is applied. Runtime retention also runs after file completion.
+`retention.clean-on-start` defaults to `true`. Call `FileBackend::SetRetentionCleanOnStartDefault(false)` before loading the configuration to skip cleanup at startup. Each new `FileBackendConfig` inherits this setting unless the JSON explicitly overrides it. Retention still runs on rotation.
 
 ## Compression
 

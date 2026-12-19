@@ -1,13 +1,16 @@
 #include <gtest/gtest.h>
 
+#include <Logme/File/DirectorySizeWatchdog.h>
 #include <Logme/File/RetentionCleaner.h>
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <regex>
 #include <string>
+#include <thread>
 
 namespace fs = std::filesystem;
 
@@ -113,6 +116,50 @@ namespace
     {
       std::error_code ec;
       fs::remove_all(Dir, ec);
+    }
+  };
+
+  class DirectorySizeWatchdogTest : public RetentionCleanerTest
+  {
+  protected:
+    fs::path Oldest;
+    fs::path Middle;
+    fs::path Newest;
+
+    void WriteLogs(std::size_t oldestKiB, std::size_t middleKiB, std::size_t newestKiB)
+    {
+      Oldest = Dir / "oldest.log";
+      Middle = Dir / "middle.log";
+      Newest = Dir / "newest.log";
+
+      WriteFile(Oldest, oldestKiB * 1024, std::chrono::hours(72));
+      WriteFile(Middle, middleKiB * 1024, std::chrono::hours(48));
+      WriteFile(Newest, newestKiB * 1024, std::chrono::hours(24));
+    }
+
+    void RunWatchdog(std::uint64_t limit)
+    {
+      const auto target = Dir.string();
+      std::atomic<unsigned> visits(0);
+      Logme::DirectorySizeWatchdog watchdog(target, [&](const std::string&) {
+        ++visits;
+        return false;
+      });
+      watchdog.SetExtensions({".log"});
+      watchdog.SetMaximalSize(limit);
+      watchdog.SetPeriodicity(20);
+      ASSERT_TRUE(watchdog.Run());
+
+      // Wait for a deletion or a second pass over the three files.
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+      while (visits <= 3 && fs::exists(Oldest) && fs::exists(Middle) && fs::exists(Newest)
+        && std::chrono::steady_clock::now() < deadline)
+      {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      }
+
+      watchdog.Stop();
+      ASSERT_GT(visits.load(), 0u);
     }
   };
 }
@@ -254,4 +301,37 @@ TEST(RetentionCleaner, MissingDirectoryDoesNotFail)
   options.MaxFiles = 1;
 
   EXPECT_NO_THROW(Logme::CleanFiles(MakeLogPattern(dir), keep.string(), options));
+}
+
+TEST_F(DirectorySizeWatchdogTest, DeletesOldestFileFirst)
+{
+  ASSERT_NO_FATAL_FAILURE(WriteLogs(10, 10, 10));
+  ASSERT_NO_FATAL_FAILURE(RunWatchdog(20 * 1024));
+
+  EXPECT_FALSE(fs::exists(Oldest));
+  EXPECT_TRUE(fs::exists(Middle));
+  EXPECT_TRUE(fs::exists(Newest));
+}
+
+TEST_F(DirectorySizeWatchdogTest, EnforcesLimitWhenExcessIsSmallerThanOneFile)
+{
+  const std::uint64_t limit = 29 * 1024;
+  ASSERT_NO_FATAL_FAILURE(WriteLogs(10, 10, 10));
+  ASSERT_NO_FATAL_FAILURE(RunWatchdog(limit));
+
+  std::uintmax_t remaining = 0;
+  for (const auto& file : fs::directory_iterator(Dir))
+    remaining += file.file_size();
+
+  EXPECT_LE(remaining, limit);
+}
+
+TEST_F(DirectorySizeWatchdogTest, DeletesNextOldestFileWhenFirstIsTooSmall)
+{
+  ASSERT_NO_FATAL_FAILURE(WriteLogs(3, 10, 15));
+  ASSERT_NO_FATAL_FAILURE(RunWatchdog(20 * 1024));
+
+  EXPECT_FALSE(fs::exists(Oldest));
+  EXPECT_FALSE(fs::exists(Middle));
+  EXPECT_TRUE(fs::exists(Newest));
 }

@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <filesystem>
 #include <unordered_set>
 
@@ -159,8 +160,9 @@ bool DirectorySizeWatchdog::LimitExeeded(uintmax_t& total_size)
 void DirectorySizeWatchdog::InsertSorted(
   std::deque<FileInfo>& files
   , const FileInfo& new_file
+  , uintmax_t excess
   , uintmax_t max_batch_size
-) 
+)
 {
   auto pos = std::upper_bound(
     files.begin()
@@ -173,16 +175,17 @@ void DirectorySizeWatchdog::InsertSorted(
   
   files.insert(pos, new_file);
 
+  // Keep the oldest files needed to cover the excess, even if the last one exceeds the batch size.
   uintmax_t current_size = 0;
-  for (auto it = files.rbegin(); it != files.rend(); ++it) 
+  for (auto it = files.begin(); it != files.end(); ++it)
   {
-    current_size += it->Size;
-  
-    if (current_size > max_batch_size) 
+    if (current_size >= excess && current_size + it->Size > max_batch_size)
     {
-      files.erase(files.begin(), it.base());
+      files.erase(it, files.end());
       break;
     }
+
+    current_size += it->Size;
   }
 }
 
@@ -216,14 +219,9 @@ std::deque<DirectorySizeWatchdog::FileInfo> DirectorySizeWatchdog::Collect(
   uintmax_t total_size
 )
 {
-  const size_t maxBatch = 32ULL * 1024 * 1024;
-  uintmax_t max_batch_size = MaximalSize / 20;
-  
-  if (max_batch_size > maxBatch)
-    max_batch_size = maxBatch;
-
-  if (total_size > MaximalSize)
-    max_batch_size += total_size - MaximalSize;
+  const uintmax_t excess = total_size - MaximalSize;
+  const uintmax_t reserve = std::min<uintmax_t>(MaximalSize / 20, 32ULL * 1024 * 1024);
+  const uintmax_t max_batch_size = excess + reserve;
 
   std::unordered_set<std::string> ext_set(Extensions.begin(), Extensions.end());
 
@@ -262,6 +260,7 @@ std::deque<DirectorySizeWatchdog::FileInfo> DirectorySizeWatchdog::Collect(
     InsertSorted(
       candidate_files
       , { fsize, entry.path(), sctp }
+      , excess
       , max_batch_size
     );
   }

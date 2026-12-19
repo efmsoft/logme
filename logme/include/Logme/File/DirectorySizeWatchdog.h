@@ -68,6 +68,7 @@ namespace Logme
     void InsertSorted(
       std::deque<FileInfo>& files
       , const FileInfo& new_file
+      , uintmax_t excess
       , uintmax_t max_batch_size
     );
   };
